@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html>
+<body>
+  <p>Hi {{ full_name }},</p>
+  <p>Please verify your email address for TenantForge.</p>
+  <p><a href="{{ verify_url }}">Verify Email</a></p>
+  <p>Or submit this verification token directly to <code>POST /api/v1/auth/verify-email</code>:</p>
+  <pre>{{ token }}</pre>
+  <p>This token expires in 24 hours.</p>
+</body>
+</html>

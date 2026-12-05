@@ -1,12 +1,16 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+from arq import ArqRedis
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.security import generate_refresh_token, hash_token
+from app.models.email_token import EmailToken
 from app.models.user import User
+from app.repositories.email_token_repository import EmailTokenRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.user import (
@@ -15,7 +19,7 @@ from app.schemas.user import (
     UpdateProfileRequest,
     UserProfileResponse,
 )
-from app.services.auth_service import sid_denylist_key
+from app.services.auth_service import VERIFY_TOKEN_EXPIRE_HOURS, sid_denylist_key
 
 
 class UserService:
@@ -26,12 +30,15 @@ class UserService:
         session: AsyncSession,
         redis: Redis,
         settings: Settings,
+        arq_pool: ArqRedis | None = None,
     ) -> None:
         self._session = session
         self._redis = redis
         self._settings = settings
+        self._arq_pool = arq_pool
         self._users = UserRepository(session)
         self._tokens = RefreshTokenRepository(session)
+        self._email_tokens = EmailTokenRepository(session)
 
     @staticmethod
     def to_profile_response(user: User) -> UserProfileResponse:
@@ -54,7 +61,7 @@ class UserService:
         user: User,
         payload: UpdateProfileRequest,
     ) -> UserProfileResponse:
-        """Update user name and/or email (email change clears verification status)."""
+        """Update user name and/or email (email change triggers re-verification)."""
         if payload.full_name is not None:
             cleaned_name = payload.full_name.strip()
             if not cleaned_name:
@@ -64,16 +71,43 @@ class UserService:
                 )
             user.full_name = cleaned_name
 
+        raw_verify_token: str | None = None
         if payload.email is not None:
             new_email = str(payload.email).strip().lower()
             if new_email != user.email.lower():
                 existing = await self._users.get_by_email(new_email)
                 if existing is not None and existing.id != user.id:
                     raise ConflictError("An account with this email already exists.")
+                now = datetime.now(UTC)
                 user.email = new_email
                 user.email_verified_at = None
+                await self._email_tokens.invalidate_active_for_user(user.id, "verify", now)
+                raw_verify_token = generate_refresh_token()
+                await self._email_tokens.create(
+                    EmailToken(
+                        user_id=user.id,
+                        purpose="verify",
+                        token_hash=hash_token(raw_verify_token),
+                        expires_at=now + timedelta(hours=VERIFY_TOKEN_EXPIRE_HOURS),
+                    )
+                )
 
-        await self._session.flush()
+        await self._session.commit()
+
+        if raw_verify_token is not None and self._arq_pool is not None:
+            verify_url = f"{self._settings.app_base_url}/verify-email?token={raw_verify_token}"
+            await self._arq_pool.enqueue_job(
+                "send_email_task",
+                to_email=user.email,
+                subject="Verify your TenantForge email",
+                template_name="verify_email",
+                context={
+                    "full_name": user.full_name,
+                    "token": raw_verify_token,
+                    "verify_url": verify_url,
+                },
+            )
+
         return self.to_profile_response(user)
 
     async def list_sessions(

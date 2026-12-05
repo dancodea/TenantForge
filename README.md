@@ -7,7 +7,7 @@ Multi-tenant B2B SaaS backend built with Python 3.12, FastAPI, PostgreSQL 16 (Ro
 - [x] Phase 0: Project setup
 - [x] Phase 1: Foundations
 - [x] Phase 2: Identity core
-- [ ] Phase 3: Email flows and the worker
+- [x] Phase 3: Email flows and the worker
 - [ ] Phase 4: Organizations and the tenant wall
 - [ ] Phase 5: Members, roles and invitations
 - [ ] Phase 6: The sample product (Projects & Tasks)

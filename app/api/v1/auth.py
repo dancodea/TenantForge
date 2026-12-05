@@ -1,18 +1,24 @@
 from typing import Annotated
 
+from arq import ArqRedis
 from fastapi import APIRouter, Depends, Request, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, get_current_principal, get_redis
+from app.api.deps import Principal, get_arq_pool, get_current_principal, get_redis
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    ForgotPasswordRequest,
     LoginRequest,
+    MessageResponse,
     RefreshRequest,
     RegisterRequest,
     RegisterResponse,
+    ResetPasswordRequest,
     TokenPairResponse,
+    VerifyEmailRequest,
 )
 from app.services.auth_service import AuthService
 
@@ -36,10 +42,11 @@ async def register(
     payload: RegisterRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RegisterResponse:
-    """Create a user account (email verification queued in Phase 3)."""
-    service = AuthService(db, redis, settings)
+    """Create a user account and queue an email verification message."""
+    service = AuthService(db, redis, settings, arq_pool)
     return await service.register(payload)
 
 
@@ -117,3 +124,91 @@ async def logout_all(
     service = AuthService(db, redis, settings)
     await service.logout_all(user_id=principal.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/verify-email",
+    response_model=MessageResponse,
+    summary="Verify email address",
+)
+async def verify_email(
+    payload: VerifyEmailRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MessageResponse:
+    """Consume a single-use email verification token."""
+    service = AuthService(db, redis, settings, arq_pool)
+    return await service.verify_email(payload)
+
+
+@router.post(
+    "/resend-verification",
+    response_model=MessageResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Resend email verification",
+)
+async def resend_verification(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MessageResponse:
+    """Queue a fresh email verification message (rate limited)."""
+    service = AuthService(db, redis, settings, arq_pool)
+    return await service.resend_verification(principal.user)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Request password reset email",
+)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MessageResponse:
+    """Always return 202 and queue a reset email if the account exists."""
+    service = AuthService(db, redis, settings, arq_pool)
+    return await service.forgot_password(payload)
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    summary="Reset password with token",
+)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MessageResponse:
+    """Set a new password using a reset token and revoke all active sessions."""
+    service = AuthService(db, redis, settings, arq_pool)
+    return await service.reset_password(payload)
+
+
+@router.post(
+    "/change-password",
+    response_model=MessageResponse,
+    summary="Change current password",
+)
+async def change_password(
+    payload: ChangePasswordRequest,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MessageResponse:
+    """Change password using current password and revoke all other sessions."""
+    service = AuthService(db, redis, settings, arq_pool)
+    return await service.change_password(principal.user, principal.session_id, payload)

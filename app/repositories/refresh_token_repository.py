@@ -67,6 +67,36 @@ class RefreshTokenRepository:
             await self._session.execute(upd_stmt)
         return family_ids
 
+    async def revoke_other_sessions_for_user(
+        self,
+        user_id: uuid.UUID,
+        current_family_id: uuid.UUID,
+        revoked_at: datetime,
+    ) -> list[uuid.UUID]:
+        """Revoke all active session families for a user except the current one."""
+        active_stmt = (
+            select(RefreshToken.family_id)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.family_id != current_family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .distinct()
+        )
+        family_ids = list((await self._session.execute(active_stmt)).scalars().all())
+        if family_ids:
+            upd_stmt = (
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == user_id,
+                    RefreshToken.family_id != current_family_id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+                .values(revoked_at=revoked_at)
+            )
+            await self._session.execute(upd_stmt)
+        return family_ids
+
     async def list_active_sessions(
         self,
         user_id: uuid.UUID,

@@ -1,11 +1,12 @@
 import uuid
 from typing import Annotated
 
+from arq import ArqRedis
 from fastapi import APIRouter, Depends, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, get_current_principal, get_redis
+from app.api.deps import Principal, get_arq_pool, get_current_principal, get_redis
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.user import (
@@ -40,10 +41,11 @@ async def update_me(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> UserProfileResponse:
     """Update current user's full name or email (email change clears verification)."""
-    service = UserService(db, redis, settings)
+    service = UserService(db, redis, settings, arq_pool)
     return await service.update_profile(principal.user, payload)
 
 

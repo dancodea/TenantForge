@@ -1,6 +1,8 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
+from arq import create_pool
+from arq.connections import RedisSettings
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -42,15 +44,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_db_engine(app_settings)
         session_factory = create_session_factory(engine)
         redis_client = Redis.from_url(app_settings.redis_url, decode_responses=True)
+        arq_pool = await create_pool(RedisSettings.from_dsn(app_settings.redis_url))
 
         application.state.settings = app_settings
         application.state.db_engine = engine
         application.state.db_session_factory = session_factory
         application.state.redis = redis_client
+        application.state.arq_pool = arq_pool
 
         try:
             yield
         finally:
+            await arq_pool.aclose()
             await redis_client.aclose()
             await engine.dispose()
 

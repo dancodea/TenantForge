@@ -44,3 +44,35 @@ class RefreshRequest(BaseModel):
     """POST /api/v1/auth/refresh payload."""
 
     refresh_token: str = Field(min_length=1)
+
+
+class VerifyEmailRequest(BaseModel):
+    """POST /api/v1/auth/verify-email payload."""
+
+    token: str = Field(min_length=1)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """POST /api/v1/auth/forgot-password payload."""
+
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    """POST /api/v1/auth/reset-password payload."""
+
+    token: str = Field(min_length=1)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    """POST /api/v1/auth/change-password payload."""
+
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class MessageResponse(BaseModel):
+    """Generic message response payload."""
+
+    message: str

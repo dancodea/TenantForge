@@ -41,6 +41,31 @@ services:
       timeout: 5s
       retries: 10
 
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      network: host
+    container_name: tenantforge-worker
+    command: ["arq", "app.workers.settings.WorkerSettings"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://tf_app:${TF_APP_DB_PASSWORD:-tf_app_dev_password}@postgres:5432/${POSTGRES_DB:-tenantforge}
+      REDIS_URL: redis://redis:6379/0
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@tenantforge.local}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_USE_TLS: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   redis_data:

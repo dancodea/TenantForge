@@ -9,7 +9,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | 0 | Project setup | Done | - | Scaffolding repo, uv/Python 3.12, Docker Compose, Makefile, lint, env |
 | 1 | Foundations | Done | v0.1 | Config, logging, errors, DB session, Alembic, endpoints 1–4, CI |
 | 2 | Identity core | Done | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
-| 3 | Email flows and the worker | Pending | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
+| 3 | Email flows and the worker | Done | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
 | 4 | Organizations and the tenant wall | Pending | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
 | 5 | Members, roles and invitations | Pending | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
 | 6 | The sample product | Pending | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
@@ -92,3 +92,30 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -q --cov=app --cov-report=term-missing`: 25 passed in 18.59s, 94% total coverage.
 - **Git / GitHub:**
   - Committed Phase 2 to `main`, tagged `v0.2`, and pushed to `origin`.
+
+### 2026-12-05 — Phase 3: Email Flows and the Worker (Completed)
+- **Database & Models:**
+  - `app/db/migrations/versions/0004_create_email_tokens.py` (`0004_email_tokens`): Created `email_tokens` table (`verify`, `reset`), FK & partial active index, and `tf_migrator`/`tf_app` grants.
+  - `app/models/email_token.py` & `app/repositories/email_token_repository.py`: Added `EmailToken` model (exported in `app/models/__init__.py`) and `EmailTokenRepository` with row locking (`FOR UPDATE`) and invalidation of prior active tokens.
+  - `app/repositories/refresh_token_repository.py`: Added `revoke_other_sessions_for_user` to support `change-password`.
+- **Email Provider & Templates:**
+  - `app/integrations/email.py`: Implemented `EmailProvider` protocol, `SMTPEmailProvider` (Mailpit/SMTP), `ResendEmailProvider`, `ConsoleEmailProvider`, and Jinja2 rendering helper.
+  - `app/integrations/templates/`: Added HTML + text Jinja2 templates for `verify_email`, `welcome`, `password_reset`, and `password_changed`.
+- **ARQ Worker & Docker:**
+  - `app/workers/tasks.py` & `app/workers/settings.py`: Implemented `send_email_task`, `worker_heartbeat` cron (30s Redis heartbeat), `purge_expired_email_tokens` nightly cron, and `WorkerSettings`.
+  - `docker/Dockerfile`, `.dockerignore`, & `docker/docker-compose.yml`: Added multi-stage non-root Dockerfile and `worker` service (`network: host` build) wired to `postgres`, `redis`, and `mailpit`.
+  - `app/main.py` & `app/api/deps.py`: Wired `ArqRedis` pool in lifespan and added `get_arq_pool` dependency.
+- **Email Auth Endpoints (5, 10–14, 20):**
+  - `app/schemas/auth.py`, `app/services/auth_service.py`, `app/api/v1/auth.py`:
+    - Updated `POST /auth/register` (#5) to issue a 24h `verify` token and queue `verify_email` after commit.
+    - Added `POST /auth/verify-email` (#10), `POST /auth/resend-verification` (#11, rate limited 3/15m -> `429`), `POST /auth/forgot-password` (#12, enumeration-safe `202`), `POST /auth/reset-password` (#13, revokes all sessions), and `POST /auth/change-password` (#14, revokes other sessions).
+  - `app/services/user_service.py` & `app/api/v1/users.py`: Updated `PATCH /users/me` (#20) to queue a fresh verification email when email changes.
+- **Fixes & Tests:**
+  - Fixed double-JSON-encoded `structlog` output in `app/core/logging.py` by using `ProcessorFormatter.wrap_for_formatter`.
+  - Added `arq_pool` fixture in `tests/conftest.py` and tests in `tests/unit/test_email_and_worker.py` and `tests/integration/test_email_flows.py`.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0004_email_tokens` cleanly.
+  - `make up`: Started `tenantforge-postgres`, `tenantforge-redis`, `tenantforge-mailpit`, and `tenantforge-worker` (`arq_worker_started` confirmed in worker logs).
+  - `make lint` & `pytest -q --cov=app --cov-report=term-missing`: Passed after final edit (`ruff check`, `ruff format --check` on 61 files, `mypy app` on 45 files, 40 passed in 15.04s, 91% total coverage).
+- **Git / GitHub:**
+  - Committed Phase 3 to `main`, tagged `v0.3`, and pushed to `origin`.

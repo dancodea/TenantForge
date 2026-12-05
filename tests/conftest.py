@@ -6,6 +6,8 @@ from urllib.parse import urlparse, urlunparse
 import pytest
 from alembic import command
 from alembic.config import Config
+from arq import ArqRedis, create_pool
+from arq.connections import RedisSettings
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
@@ -130,6 +132,16 @@ async def redis_client(test_settings: Settings) -> AsyncGenerator[Redis, None]:
         await client.aclose()
 
 
+@pytest.fixture(scope="session")
+async def arq_pool(test_settings: Settings) -> AsyncGenerator[ArqRedis, None]:
+    """Session-scoped ARQ Redis pool connected to the test Redis instance."""
+    pool = await create_pool(RedisSettings.from_dsn(test_settings.redis_url))
+    try:
+        yield pool
+    finally:
+        await pool.aclose()
+
+
 @pytest.fixture
 async def db_session(db_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
     """Transactional session rolled back at the end of each test."""
@@ -154,6 +166,7 @@ async def app(
     db_engine: AsyncEngine,
     db_session: AsyncSession,
     redis_client: Redis,
+    arq_pool: ArqRedis,
 ) -> AsyncGenerator[FastAPI, None]:
     """FastAPI application configured with per-test rolled-back DB session and flushed Redis."""
     application = create_app(test_settings)
@@ -166,6 +179,7 @@ async def app(
         autoflush=False,
     )
     application.state.redis = redis_client
+    application.state.arq_pool = arq_pool
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
         try:

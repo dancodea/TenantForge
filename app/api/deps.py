@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 
 import structlog
+from arq import ArqRedis
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
@@ -34,6 +35,12 @@ def get_redis(request: Request) -> Redis:
     """Return the shared async Redis client from app state."""
     client: Redis = request.app.state.redis
     return client
+
+
+def get_arq_pool(request: Request) -> ArqRedis:
+    """Return the shared ARQ Redis pool from app state."""
+    pool: ArqRedis = request.app.state.arq_pool
+    return pool
 
 
 async def get_current_principal(
