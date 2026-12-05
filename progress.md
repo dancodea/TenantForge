@@ -8,7 +8,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | --- | --- | --- | --- | --- |
 | 0 | Project setup | Done | - | Scaffolding repo, uv/Python 3.12, Docker Compose, Makefile, lint, env |
 | 1 | Foundations | Done | v0.1 | Config, logging, errors, DB session, Alembic, endpoints 1–4, CI |
-| 2 | Identity core | Pending | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
+| 2 | Identity core | Done | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
 | 3 | Email flows and the worker | Pending | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
 | 4 | Organizations and the tenant wall | Pending | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
 | 5 | Members, roles and invitations | Pending | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
@@ -67,3 +67,28 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `pytest -v --cov=app --cov-report=term-missing`: 11 passed in 9.96s, 92% total coverage.
 - **Git / GitHub:**
   - Added `origin` remote (`git@github.com:dancodea/TenantForge.git`), committed Phase 0 + Phase 1 to `main`, and tagged `v0.1`.
+
+### 2026-12-05 — Phase 2: Identity Core (Completed)
+- **Database & Models:**
+  - `app/db/migrations/versions/0003_create_users_and_refresh_tokens.py` (revision `0003_users_refresh`): Created `users` (with `CITEXT` email) and `refresh_tokens` tables, FK & partial active indexes, and `tf_migrator`/`tf_app` grants.
+  - `app/models/user.py` & `app/models/refresh_token.py`: Added `User` and `RefreshToken` SQLAlchemy models; exported in `app/models/__init__.py`.
+  - Updated `app/db/session.py` (`get_db` explicit commit/rollback) and `tests/conftest.py` so security flows (e.g., refresh token reuse detection) can commit family revocations before raising `401`.
+- **Security & Dependencies:**
+  - Added `email-validator` via `uv add email-validator`.
+  - `app/core/common_passwords.txt` & `app/core/security.py`: Added Argon2id password hashing + constant-time `DUMMY_PASSWORD_HASH` verification, password policy validation (>=10 chars, <=128 chars, != email, not in 1,000 common passwords), HS256 JWT encode/decode (`sub`, `sid`, `jti`, `iat`, `exp`, `adm`), 256-bit refresh token generation, and SHA-256 token hashing.
+  - `app/api/deps.py`: Added `HTTPBearer` scheme (enabling Swagger Authorize), `Principal`, `get_current_principal`, and `get_current_user` checking JWT validity, Redis `sid` denylist, and active user status.
+- **Schemas, Repositories, Services & Endpoints 5–9, 19–20, 22–23:**
+  - `app/schemas/auth.py`, `app/schemas/user.py`: Request/response schemas for registration, login, refresh rotation, user profile, and sessions.
+  - `app/repositories/user_repository.py`, `app/repositories/refresh_token_repository.py`: Data access with `FOR UPDATE` row locking for token rotation and `.returning()` updates.
+  - `app/services/auth_service.py`, `app/services/user_service.py`: Registration, login with Redis email+IP lockout (5 failures / 15m -> `429 Retry-After`), refresh rotation with family-wide reuse detection, logout / logout-all with Redis `sid` denylist, profile updates (resetting email verification on email change), and session listing/revocation.
+  - `app/api/v1/auth.py`, `app/api/v1/users.py`, `app/api/v1/router.py`: Mounted endpoints 5–9 (`POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`) and 19, 20, 22, 23 (`GET /users/me`, `PATCH /users/me`, `GET /users/me/sessions`, `DELETE /users/me/sessions/{session_id}`).
+- **Tests & Fixes:**
+  - Added `tests/factories.py`, `tests/unit/test_security.py`, `tests/integration/test_auth_and_users.py`, and `tests/security/test_auth_security.py`.
+  - Fixed Alembic revision ID length (`0003_users_refresh`) to fit `alembic_version.version_num` (`VARCHAR(32)`).
+  - Enabled `concurrency = ["greenlet", "thread"]` in `pyproject.toml` so `coverage` accurately tracks async SQLAlchemy/greenlet execution.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0003_users_refresh` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .`, and `mypy app` passed with 0 issues.
+  - `uv run pytest -q --cov=app --cov-report=term-missing`: 25 passed in 18.59s, 94% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 2 to `main`, tagged `v0.2`, and pushed to `origin`.

@@ -1,0 +1,81 @@
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Response, status
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, get_current_principal, get_redis
+from app.core.config import Settings, get_settings
+from app.db.session import get_db
+from app.schemas.user import (
+    SessionListResponse,
+    UpdateProfileRequest,
+    UserProfileResponse,
+)
+from app.services.user_service import UserService
+
+router = APIRouter(prefix="/users", tags=["users"])
+
+
+@router.get(
+    "/me",
+    response_model=UserProfileResponse,
+    summary="Get current user profile",
+)
+async def get_me(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> UserProfileResponse:
+    """Return the authenticated user's profile and verification status."""
+    return UserService.to_profile_response(principal.user)
+
+
+@router.patch(
+    "/me",
+    response_model=UserProfileResponse,
+    summary="Update current user profile",
+)
+async def update_me(
+    payload: UpdateProfileRequest,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UserProfileResponse:
+    """Update current user's full name or email (email change clears verification)."""
+    service = UserService(db, redis, settings)
+    return await service.update_profile(principal.user, payload)
+
+
+@router.get(
+    "/me/sessions",
+    response_model=SessionListResponse,
+    summary="List active sessions",
+)
+async def list_my_sessions(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> SessionListResponse:
+    """List active sessions for the current user."""
+    service = UserService(db, redis, settings)
+    return await service.list_sessions(principal.user, principal.session_id)
+
+
+@router.delete(
+    "/me/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Revoke an active session",
+)
+async def revoke_my_session(
+    session_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    """Revoke one active session belonging to the current user."""
+    service = UserService(db, redis, settings)
+    await service.revoke_session(principal.user, session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -35,5 +35,10 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
 async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
     """Yield a transactional AsyncSession (one request = one transaction)."""
     session_factory: async_sessionmaker[AsyncSession] = request.app.state.db_session_factory
-    async with session_factory() as session, session.begin():
-        yield session
+    async with session_factory() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise

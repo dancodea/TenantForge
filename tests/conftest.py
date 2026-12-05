@@ -168,8 +168,12 @@ async def app(
     application.state.redis = redis_client
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
-        async with db_session.begin_nested():
+        try:
             yield db_session
+            await db_session.commit()
+        except Exception:
+            await db_session.rollback()
+            raise
 
     application.dependency_overrides[get_db] = _override_get_db
     application.dependency_overrides[get_settings] = lambda: test_settings

@@ -7,6 +7,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "arq>=0.28.0",
     "asyncpg>=0.32.0",
+    "email-validator>=2.4.0",
     "fastapi>=0.165.1",
     "httpx>=0.29.0",
     "jinja2>=3.1.6",
@@ -63,4 +64,5 @@ asyncio_default_test_loop_scope = "session"
 
 [tool.coverage.run]
 source = ["app"]
+concurrency = ["greenlet", "thread"]
 omit = ["app/db/migrations/*"]
