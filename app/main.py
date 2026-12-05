@@ -1,0 +1,85 @@
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from prometheus_fastapi_instrumentator import Instrumentator
+from redis.asyncio import Redis
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.api.v1.router import api_v1_router
+from app.core.config import Settings, get_settings
+from app.core.errors import register_error_handlers
+from app.core.logging import AccessLogMiddleware, RequestIDMiddleware, configure_logging
+from app.db.session import create_db_engine, create_session_factory
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attach baseline HTTP security headers to every response."""
+
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=63072000; includeSubDomains",
+        )
+        return response
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """FastAPI application factory."""
+    app_settings = settings or get_settings()
+    configure_logging(app_settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
+        engine = create_db_engine(app_settings)
+        session_factory = create_session_factory(engine)
+        redis_client = Redis.from_url(app_settings.redis_url, decode_responses=True)
+
+        application.state.settings = app_settings
+        application.state.db_engine = engine
+        application.state.db_session_factory = session_factory
+        application.state.redis = redis_client
+
+        try:
+            yield
+        finally:
+            await redis_client.aclose()
+            await engine.dispose()
+
+    app = FastAPI(
+        title=app_settings.app_name,
+        version=app_settings.app_version,
+        lifespan=lifespan,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+
+    register_error_handlers(app)
+
+    Instrumentator(excluded_handlers=["/api/v1/metrics"]).instrument(app)
+
+    app.include_router(api_v1_router)
+    return app
+
+
+app = create_app()

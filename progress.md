@@ -1,0 +1,69 @@
+# TenantForge Progress Log
+
+This file tracks all build phases, endpoint additions, fixes, and updates against [TenantForge Multi-Tenant SaaS Backend Blueprint.md](./TenantForge%20Multi-Tenant%20SaaS%20Backend%20Blueprint.md).
+
+## Phase Checklist
+
+| Phase | Name | Status | Tag | Notes |
+| --- | --- | --- | --- | --- |
+| 0 | Project setup | Done | - | Scaffolding repo, uv/Python 3.12, Docker Compose, Makefile, lint, env |
+| 1 | Foundations | Done | v0.1 | Config, logging, errors, DB session, Alembic, endpoints 1–4, CI |
+| 2 | Identity core | Pending | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
+| 3 | Email flows and the worker | Pending | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
+| 4 | Organizations and the tenant wall | Pending | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
+| 5 | Members, roles and invitations | Pending | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
+| 6 | The sample product | Pending | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
+| 7 | API keys and unified principals | Pending | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
+| 8 | Rate limits, usage and billing | Pending | v0.8 | Redis Lua token bucket, usage 70–73, billing 74–77 |
+| 9 | Audit logs, outbox and webhooks | Pending | v0.9 | Append-only audit 78–80, outbox, webhooks 81–89, receiver script |
+| 10 | Two factor, admin and polish | Pending | v0.10 | MFA 15–18, admin 90–94, user delete 21, idempotency |
+| 11 | Hardening and performance | Pending | v0.11 | Security checklist, `EXPLAIN ANALYZE`, load tests, >=85% coverage |
+| 12 | Deploy and present | Pending | v1.0 | Multi-stage Dockerfile, Neon/Upstash/Fly.io, Postman, README |
+
+---
+
+## Update Log
+
+### 2026-12-05 — Phase 0: Project Setup (Completed)
+- Initialized Git repository in `/home/daniel-favour/Documents/project/TenantForge`.
+- Installed Python 3.12.14 via `uv` and pinned `.python-version` to `3.12`.
+- Configured `pyproject.toml` and `uv.lock` with all Phase 0 runtime and dev dependencies, plus `ruff`, `mypy` (`strict = true`), `pytest` (`asyncio_mode = "auto"`), and `coverage` settings.
+- Created repository structure per Part 4 (`app/`, `tests/`, `docs/decisions/`, `docker/`, `scripts/`, `.github/workflows/`) with empty `__init__.py` files.
+- Added `.gitignore`, `LICENSE` (MIT), `README.md`, `.env.example`, `.pre-commit-config.yaml`, `docker/docker-compose.yml` (`postgres:16-alpine`, `redis:7-alpine`, `axllent/mailpit`), and `Makefile` (`up`, `down`, `migrate`, `test`, `lint`, `format`, `run`, `worker`).
+- Note: `docker/docker-compose.yml` defaults `POSTGRES_HOST_PORT` to `5434` (configurable in `.env`) because local PostgreSQL occupies `5432` and `ops-postgres-1` occupies `5433` on this machine.
+- **Checkpoint verification:**
+  - `make up`: `tenantforge-postgres` (port `5434->5432`), `tenantforge-redis` (port `6379->6379`), and `tenantforge-mailpit` (ports `1025`, `8025`) started and reported `healthy`.
+  - `make lint`: `ruff check .` passed, `ruff format --check .` (19 files) passed, `mypy app` passed (`Success: no issues found in 11 source files`).
+  - `make test`: `pytest` ran and collected `0 items` (exited with standard pytest code `5` since no tests exist yet).
+
+### 2026-12-05 — Phase 1: Foundations (Completed)
+- **Core modules:**
+  - `app/core/config.py`: Added `Settings` (`pydantic-settings`) loading `.env`/environment config and cached `get_settings()`.
+  - `app/core/logging.py`: Configured `structlog` JSON logging plus `RequestIDMiddleware` (`X-Request-ID` generation/propagation + contextvars binding) and `AccessLogMiddleware` (`method`, `path`, `status`, `duration_ms`).
+  - `app/core/errors.py`: Added `AppError` and status-specific subclasses (`ValidationError`, `AuthenticationError`, `PlanLimitError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `UnprocessableError`, `RateLimitedError`, `ServiceUnavailableError`, `InternalError`) plus uniform JSON error handlers (including HTTP 400 `validation_error` mapping for `RequestValidationError`).
+- **Database & Alembic:**
+  - `app/db/base.py`: Added pure-Python RFC 9562 `uuid7()`, naming-convention `Base`, `UUIDv7Mixin`, and `TimestampMixin`.
+  - `app/db/session.py`: Added async engine/sessionmaker factories and transactional `get_db` dependency.
+  - `alembic.ini`, `app/db/migrations/env.py`, `app/db/migrations/script.py.mako`: Configured async Alembic runner.
+  - Updated `.env.example` `MIGRATION_DATABASE_URL` to use the bootstrap role (`tenantforge`) so `make migrate` creates `tf_migrator` and `tf_app` on a fresh database.
+  - `app/db/migrations/versions/0001_create_database_roles.py`: Enabled `citext` extension and created `tf_migrator` and `tf_app` (`NOSUPERUSER`, `NOBYPASSRLS`) with schema/default table grants.
+  - `app/db/migrations/versions/0002_create_plans_and_seed.py`: Created `plans` table and seeded `free`, `pro`, and `business` plans matching section 6.1 limits.
+- **Plans layer & Endpoints 1–4:**
+  - `app/models/plan.py`, `app/schemas/plan.py`, `app/repositories/plan_repository.py`, `app/services/plan_service.py`: Added 4-layer `plans` slice.
+  - `app/api/v1/health.py` & `app/api/v1/router.py`: Implemented endpoints 1–4 (`GET /api/v1/health`, `GET /api/v1/health/ready`, `GET /api/v1/metrics` protected by `X-Metrics-Token`, `GET /api/v1/plans`).
+  - `app/main.py`: Implemented `create_app()` factory with CORS, `SecurityHeadersMiddleware`, `AccessLogMiddleware`, `RequestIDMiddleware`, error handlers, Prometheus instrumentator, and `/api/v1` router.
+- **CI & Tests:**
+  - `.github/workflows/ci.yml`: Added CI pipeline (`uv`, `ruff check`, `ruff format --check`, `mypy app`, `pytest --cov` with Postgres 16 and Redis 7 service containers).
+  - `tests/conftest.py`: Added `testcontainers` Postgres 16 + Redis 7 fixtures (with CI env overrides), one-time Alembic migration, per-test savepoint rollback via `tf_app`, and `get_settings` / `get_db` overrides.
+  - `tests/unit/test_core.py` & `tests/integration/test_health_and_meta.py`: Added 11 unit and integration tests covering UUIDv7, errors, config, endpoints 1–4, readiness failure (503), metrics token auth (401/200), standard 400 validation envelope, and 404 envelope.
+- **Fixes applied during Phase 1 verification:**
+  - Overrode `get_settings` in `tests/conftest.py` so `GET /api/v1/metrics` and `GET /api/v1/health` use `test_settings` during tests.
+  - Replaced deprecated `status.HTTP_422_UNPROCESSABLE_ENTITY` with `status.HTTP_422_UNPROCESSABLE_CONTENT` in `app/core/errors.py`.
+  - Added `path_separator = os` in `alembic.ini` to remove the Alembic deprecation warning.
+  - Added `asyncio_default_test_loop_scope = "session"` in `pyproject.toml`.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0001_create_database_roles` and `0002_create_plans_and_seed` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (36 files), and `mypy app` (26 source files) passed with 0 issues.
+  - `pytest -v --cov=app --cov-report=term-missing`: 11 passed in 9.96s, 92% total coverage.
+- **Git / GitHub:**
+  - Added `origin` remote (`git@github.com:dancodea/TenantForge.git`), committed Phase 0 + Phase 1 to `main`, and tagged `v0.1`.
