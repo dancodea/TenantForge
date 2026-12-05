@@ -1,6 +1,9 @@
+import uuid
 from collections.abc import AsyncGenerator
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -42,3 +45,20 @@ async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def set_tenant_context(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Set transaction-local app.current_org for PostgreSQL RLS enforcement."""
+    await session.execute(
+        text("SELECT set_config('app.current_org', :org_id, true)"),
+        {"org_id": str(org_id)},
+    )
+
+
+async def get_tenant_db(
+    org_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AsyncSession:
+    """Set transaction-local tenant context for the path org_id and return the session."""
+    await set_tenant_context(db, org_id)
+    return db

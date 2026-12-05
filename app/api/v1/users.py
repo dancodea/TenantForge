@@ -12,6 +12,7 @@ from app.db.session import get_db
 from app.schemas.user import (
     SessionListResponse,
     UpdateProfileRequest,
+    UserOrganizationListResponse,
     UserProfileResponse,
 )
 from app.services.user_service import UserService
@@ -80,4 +81,37 @@ async def revoke_my_session(
     """Revoke one active session belonging to the current user."""
     service = UserService(db, redis, settings)
     await service.revoke_session(principal.user, session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/me/organizations",
+    response_model=UserOrganizationListResponse,
+    summary="List organizations the current user belongs to",
+)
+async def list_my_organizations(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UserOrganizationListResponse:
+    """Return organizations the authenticated user belongs to with their role in each."""
+    service = UserService(db, redis, settings)
+    return await service.list_organizations(principal.user)
+
+
+@router.delete(
+    "/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete current user account",
+)
+async def delete_me(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    """Soft-delete and anonymize account (blocked with 409 if owning any organization)."""
+    service = UserService(db, redis, settings)
+    await service.delete_account(principal.user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -10,7 +10,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | 1 | Foundations | Done | v0.1 | Config, logging, errors, DB session, Alembic, endpoints 1–4, CI |
 | 2 | Identity core | Done | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
 | 3 | Email flows and the worker | Done | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
-| 4 | Organizations and the tenant wall | Pending | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
+| 4 | Organizations and the tenant wall | Done | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
 | 5 | Members, roles and invitations | Pending | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
 | 6 | The sample product | Pending | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
 | 7 | API keys and unified principals | Pending | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
@@ -119,3 +119,30 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `make lint` & `pytest -q --cov=app --cov-report=term-missing`: Passed after final edit (`ruff check`, `ruff format --check` on 61 files, `mypy app` on 45 files, 40 passed in 15.04s, 91% total coverage).
 - **Git / GitHub:**
   - Committed Phase 3 to `main`, tagged `v0.3`, and pushed to `origin`.
+
+### 2026-12-05 — Phase 4: Organizations and the Tenant Wall (Completed)
+- **Database, Roles & RLS:**
+  - `app/db/migrations/versions/0005_create_orgs_and_rls.py` (`0005_orgs_rls`):
+    - Created `tf_admin` role (`NOSUPERUSER`, `BYPASSRLS`) for cross-tenant platform paths and narrow `SECURITY DEFINER` function `tf_list_user_organizations(uuid)`.
+    - Created `organizations` (global), `roles`, `memberships` (with composite FK `(org_id, role_id) -> roles(org_id, id)`), and `subscriptions` (with partial unique index for one active row per org).
+    - Enabled `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` on `roles`, `memberships`, and `subscriptions` with fail-closed `NULLIF(current_setting('app.current_org', true), '')::uuid` policies.
+  - Updated `.env.example` `ADMIN_DATABASE_URL` to use `tf_admin`.
+- **Permissions, Models, Schemas & Repositories:**
+  - `app/core/permissions.py`: Added all 24 fixed permission constants, descriptions, `API_KEY_ALLOWED_PERMISSIONS`, and `SYSTEM_ROLES` (`owner`, `admin`, `member`, `viewer`).
+  - Added models (`app/models/organization.py`, `role.py`, `membership.py`, `subscription.py`), `app/schemas/organization.py`, `UserOrganizationListResponse` in `app/schemas/user.py`, and repositories (`organization_repository.py`, `role_repository.py`, `membership_repository.py`, `subscription_repository.py`, plus `PlanRepository.get_by_id`).
+- **Tenant Context, RBAC & Endpoints (21, 24, 26–29, 31–32):**
+  - `app/db/session.py`: Added `set_tenant_context` (`set_config('app.current_org', ..., true)`) and `get_tenant_db` dependency.
+  - `app/api/deps.py`: Added `require_verified_user`, `TenantPrincipal`, `resolve_membership` (returns `404` for non-members/missing/deleted orgs, `403 organization_suspended` for suspended orgs, caches permissions in Redis for 60s), `require(permission)` dependency factory, and `invalidate_org_permission_cache`.
+  - `app/services/organization_service.py` & `app/api/v1/organizations.py`: Implemented `POST /organizations` (#26, seeds 4 system roles + owner membership + free subscription in one transaction), `GET /organizations/{org_id}` (#27), `PATCH /organizations/{org_id}` (#28), `DELETE /organizations/{org_id}` (#29, slug confirmation + RBAC cache eviction), `GET /organizations/{org_id}/settings` (#31), and `PATCH /organizations/{org_id}/settings` (#32, timezone/domain/default-role validation).
+  - `app/services/user_service.py` & `app/api/v1/users.py`: Implemented `GET /users/me/organizations` (#24) and `DELETE /users/me` (#21, blocked with `409` while owning an active org, otherwise soft-deletes/anonymizes and revokes all sessions).
+- **ADR, Tests & Fixes:**
+  - `docs/decisions/0001-shared-schema-with-rls.md`: Documented the shared-schema + PostgreSQL RLS architecture decision.
+  - `tests/factories.py`: Added `create_verified_user` and `create_org` factory helpers.
+  - `tests/integration/test_organizations.py` & `tests/security/test_tenant_isolation.py`: Verified RBAC, org lifecycle, `404` non-member isolation, direct SQL isolation as `tf_app` (context A vs B, empty/unset context -> 0 rows), RLS `WITH CHECK` rejection, and composite FK cross-tenant protection.
+  - Fixed `MissingGreenlet` in `OrganizationService.update_organization` by calling `await self._session.refresh(org)` after flush before reading `updated_at`.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0005_orgs_rls` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (77 files), and `mypy app` (58 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 51 passed in 22.90s, 92% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 4 to `main`, tagged `v0.4`, and pushed to `origin`.

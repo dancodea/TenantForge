@@ -44,3 +44,23 @@ class SessionListResponse(BaseModel):
     """GET /api/v1/users/me/sessions response."""
 
     data: list[SessionResponse]
+
+
+class UserOrganizationResponse(BaseModel):
+    """Organization membership summary for GET /api/v1/users/me/organizations."""
+
+    org_id: uuid.UUID
+    name: str
+    slug: str
+    status: str
+    plan_code: str
+    plan_name: str
+    role_id: uuid.UUID
+    role_name: str
+    joined_at: datetime
+
+
+class UserOrganizationListResponse(BaseModel):
+    """GET /api/v1/users/me/organizations response."""
+
+    data: list[UserOrganizationResponse]

@@ -1,0 +1,172 @@
+import uuid
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.base import uuid7
+from app.db.session import set_tenant_context
+from tests.factories import auth_headers, create_org, create_verified_user, login_as
+
+TENANT_TABLES_PHASE_4 = ("roles", "memberships", "subscriptions")
+
+
+async def _setup_two_tenants(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> tuple[dict[str, str], dict[str, str], dict[str, object], dict[str, object]]:
+    await create_verified_user(client, db_session, email="tenant.a@example.com")
+    await create_verified_user(client, db_session, email="tenant.b@example.com")
+
+    tokens_a = await login_as(client, email="tenant.a@example.com")
+    tokens_b = await login_as(client, email="tenant.b@example.com")
+
+    org_a = await create_org(client, tokens_a["access_token"], name="Tenant Alpha", slug="tenant-a")
+    org_b = await create_org(client, tokens_b["access_token"], name="Tenant Beta", slug="tenant-b")
+    return tokens_a, tokens_b, org_a, org_b
+
+
+async def test_api_cross_tenant_org_endpoints_return_404_not_403(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    tokens_a, _, _, org_b = await _setup_two_tenants(client, db_session)
+    headers_a = auth_headers(tokens_a["access_token"])
+    org_b_id = org_b["id"]
+
+    # User of A requesting org B endpoints must always get 404 (never 403)
+    for method, path, body in [
+        ("GET", f"/api/v1/organizations/{org_b_id}", None),
+        ("PATCH", f"/api/v1/organizations/{org_b_id}", {"name": "Hijacked"}),
+        ("DELETE", f"/api/v1/organizations/{org_b_id}", {"slug": "tenant-b"}),
+        ("GET", f"/api/v1/organizations/{org_b_id}/settings", None),
+        ("PATCH", f"/api/v1/organizations/{org_b_id}/settings", {"timezone": "UTC"}),
+    ]:
+        resp = await client.request(method, path, json=body, headers=headers_a)
+        assert resp.status_code == 404, f"{method} {path} returned {resp.status_code}"
+        assert resp.json()["error"]["code"] == "not_found"
+
+
+async def test_user_a_lists_organizations_and_sees_zero_from_b(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    tokens_a, tokens_b, org_a, _ = await _setup_two_tenants(client, db_session)
+    await create_org(client, tokens_b["access_token"], name="Tenant Beta 2", slug="tenant-b-2")
+    await create_org(client, tokens_b["access_token"], name="Tenant Beta 3", slug="tenant-b-3")
+
+    resp = await client.get(
+        "/api/v1/users/me/organizations",
+        headers=auth_headers(tokens_a["access_token"]),
+    )
+    assert resp.status_code == 200
+    items = resp.json()["data"]
+    assert len(items) == 1
+    assert items[0]["org_id"] == org_a["id"]
+
+
+async def test_direct_sql_as_tf_app_with_context_a_cannot_see_b_rows(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, _, org_a, org_b = await _setup_two_tenants(client, db_session)
+    org_a_id = uuid.UUID(str(org_a["id"]))
+    org_b_id = uuid.UUID(str(org_b["id"]))
+
+    await set_tenant_context(db_session, org_a_id)
+
+    for table in TENANT_TABLES_PHASE_4:
+        b_rows = (
+            await db_session.execute(
+                text(f"SELECT id FROM {table} WHERE org_id = :org_b"),
+                {"org_b": org_b_id},
+            )
+        ).fetchall()
+        assert b_rows == [], f"RLS leaked rows from {table} for org_b under context org_a"
+
+        all_visible_orgs = (
+            (await db_session.execute(text(f"SELECT DISTINCT org_id FROM {table}"))).scalars().all()
+        )
+        assert all_visible_orgs == [org_a_id]
+
+
+async def test_direct_sql_as_tf_app_with_no_context_returns_zero_rows(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    await _setup_two_tenants(client, db_session)
+
+    # Clear any prior transaction-local setting (empty string and RESET)
+    await db_session.execute(text("SELECT set_config('app.current_org', '', true)"))
+    for table in TENANT_TABLES_PHASE_4:
+        rows = (await db_session.execute(text(f"SELECT id FROM {table}"))).fetchall()
+        assert rows == [], f"{table} returned rows without tenant context"
+
+
+async def test_insert_row_for_different_org_fails_rls_with_check(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, _, org_a, org_b = await _setup_two_tenants(client, db_session)
+    org_a_id = uuid.UUID(str(org_a["id"]))
+    org_b_id = uuid.UUID(str(org_b["id"]))
+
+    await set_tenant_context(db_session, org_a_id)
+
+    # Attempting to insert a role for org_b while app.current_org = org_a must fail WITH CHECK
+    with pytest.raises(DBAPIError) as exc_info:
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text(
+                    "INSERT INTO roles (id, org_id, name, description, permissions, is_system) "
+                    "VALUES (:id, :org_id, 'injected', 'hack', ARRAY['org:read'], false)"
+                ),
+                {"id": uuid7(), "org_id": org_b_id},
+            )
+    assert "row-level security policy" in str(exc_info.value).lower()
+
+
+async def test_composite_fk_prevents_cross_tenant_role_assignment(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, _, org_a, org_b = await _setup_two_tenants(client, db_session)
+    org_a_id = uuid.UUID(str(org_a["id"]))
+    org_b_id = uuid.UUID(str(org_b["id"]))
+
+    # Read a role id from org_b under org_b context
+    await set_tenant_context(db_session, org_b_id)
+    org_b_role_id = (
+        await db_session.execute(
+            text("SELECT id FROM roles WHERE org_id = :b LIMIT 1"),
+            {"b": org_b_id},
+        )
+    ).scalar_one()
+
+    # Read user_b id from users (not a member of org_a yet)
+    user_b_id = (
+        await db_session.execute(text("SELECT id FROM users WHERE email = 'tenant.b@example.com'"))
+    ).scalar_one()
+
+    # Switch to org_a context and attempt to assign org_b's role_id to a membership in org_a
+    await set_tenant_context(db_session, org_a_id)
+    with pytest.raises(DBAPIError) as exc_info:
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text(
+                    "INSERT INTO memberships (id, org_id, user_id, role_id, status) "
+                    "VALUES (:id, :org_id, :user_id, :role_id, 'active')"
+                ),
+                {
+                    "id": uuid7(),
+                    "org_id": org_a_id,
+                    "user_id": user_b_id,
+                    "role_id": org_b_role_id,
+                },
+            )
+    assert (
+        "fk_memberships_org_id_role_id_roles" in str(exc_info.value)
+        or "foreign key" in str(exc_info.value).lower()
+    )

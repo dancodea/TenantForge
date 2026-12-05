@@ -11,12 +11,15 @@ from app.core.security import generate_refresh_token, hash_token
 from app.models.email_token import EmailToken
 from app.models.user import User
 from app.repositories.email_token_repository import EmailTokenRepository
+from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.user import (
     SessionListResponse,
     SessionResponse,
     UpdateProfileRequest,
+    UserOrganizationListResponse,
+    UserOrganizationResponse,
     UserProfileResponse,
 )
 from app.services.auth_service import VERIFY_TOKEN_EXPIRE_HOURS, sid_denylist_key
@@ -39,6 +42,7 @@ class UserService:
         self._users = UserRepository(session)
         self._tokens = RefreshTokenRepository(session)
         self._email_tokens = EmailTokenRepository(session)
+        self._orgs = OrganizationRepository(session)
 
     @staticmethod
     def to_profile_response(user: User) -> UserProfileResponse:
@@ -145,3 +149,33 @@ class UserService:
             raise NotFoundError("Session not found.")
         ttl_seconds = self._settings.access_token_expire_minutes * 60
         await self._redis.set(sid_denylist_key(session_id), "1", ex=ttl_seconds)
+
+    async def list_organizations(self, user: User) -> UserOrganizationListResponse:
+        """List non-deleted organizations the user belongs to along with their role."""
+        rows = await self._orgs.list_for_user(user.id)
+        return UserOrganizationListResponse(
+            data=[UserOrganizationResponse.model_validate(row) for row in rows]
+        )
+
+    async def delete_account(self, user: User) -> None:
+        """Soft-delete and anonymize user account unless they still own an organization."""
+        if await self._orgs.user_owns_active_org(user.id):
+            raise ConflictError(
+                "Transfer ownership or delete your organizations before deleting your account."
+            )
+
+        now = datetime.now(UTC)
+        user.email = f"deleted-{user.id}@deleted.tenantforge.invalid"
+        user.full_name = "Deleted User"
+        user.password_hash = "!"
+        user.status = "deleted"
+        user.email_verified_at = None
+        user.mfa_enabled = False
+        user.mfa_secret_encrypted = None
+
+        family_ids = await self._tokens.revoke_all_for_user(user.id, now)
+        ttl_seconds = self._settings.access_token_expire_minutes * 60
+        for family_id in family_ids:
+            await self._redis.set(sid_denylist_key(family_id), "1", ex=ttl_seconds)
+
+        await self._session.flush()
