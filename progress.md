@@ -12,7 +12,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | 3 | Email flows and the worker | Done | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
 | 4 | Organizations and the tenant wall | Done | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
 | 5 | Members, roles and invitations | Done | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
-| 6 | The sample product | Pending | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
+| 6 | The sample product | Done | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
 | 7 | API keys and unified principals | Pending | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
 | 8 | Rate limits, usage and billing | Pending | v0.8 | Redis Lua token bucket, usage 70–73, billing 74–77 |
 | 9 | Audit logs, outbox and webhooks | Pending | v0.9 | Append-only audit 78–80, outbox, webhooks 81–89, receiver script |
@@ -168,3 +168,24 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -v --cov=app --cov-report=term-missing`: 55 passed in 51.17s, 91% total coverage.
 - **Git / GitHub:**
   - Committed Phase 5 to `main`, tagged `v0.5`, and pushed to `origin`.
+
+### 2026-12-06 — Phase 6: The Sample Product — Projects & Tasks (Completed)
+- **Database & Models:**
+  - `app/db/migrations/versions/0007_create_projects_and_tasks.py` (`0007_projects_tasks`): Created `projects` and `tasks` tables with composite FK `(org_id, project_id) -> projects(org_id, id)` (`ON DELETE CASCADE`), `(org_id, created_at DESC, id DESC)` keyset indexes, partial active-project index, and `ENABLE` + `FORCE ROW LEVEL SECURITY` policies.
+  - Added `app/models/project.py` and `app/models/task.py` (exported in `app/models/__init__.py`).
+- **Generic Keyset Pagination, Schemas & Repositories:**
+  - `app/repositories/pagination.py`: Added generic typed `paginate_keyset` helper supporting `datetime` and string sort keys with deterministic `(sort_col, id)` cursors.
+  - Added `app/schemas/project.py`, `app/schemas/task.py`, `app/repositories/project_repository.py`, and `app/repositories/task_repository.py`.
+- **Services & Endpoints (56–69):**
+  - `app/services/project_service.py` & `app/api/v1/projects.py`: Implemented `POST /organizations/{org_id}/projects` (#56, plan limit check -> `402`), `GET /projects` (#57, keyset pagination, status/name filters, sort), `GET /projects/{project_id}` (#58, task counts), `PATCH /projects/{project_id}` (#59), `DELETE /projects/{project_id}` (#60, cascades tasks), `POST /projects/{project_id}/archive` (#61, makes tasks read-only), and `POST /projects/{project_id}/restore` (#62).
+  - `app/services/task_service.py` & `app/api/v1/tasks.py`: Implemented `POST /projects/{project_id}/tasks` (#63), `GET /projects/{project_id}/tasks` (#64), `GET /tasks` (#65, cross-project filters by project, assignee, status, priority, due date, search), `GET /tasks/{task_id}` (#66), `PATCH /tasks/{task_id}` (#67), `DELETE /tasks/{task_id}` (#68), and `POST /tasks/{task_id}/assign` (#69, validates same-org active membership -> `422`).
+  - Mounted `projects` and `tasks` routers in `app/api/v1/router.py`.
+- **Tests:**
+  - `tests/integration/test_projects_and_tasks.py`: Verified project CRUD, `402` project plan limit, archive read-only lock & restore, cascade delete, task assignment (`422` for non-members), filters, and 1,000-row keyset pagination (10 pages x 100, 0 duplicates/skips).
+  - `tests/security/test_tenant_isolation.py`: Expanded RLS SQL and `404` API isolation checks to `projects` and `tasks`, and proved the composite FK blocks attaching a task in Org A to Org B's project.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0007_projects_tasks` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (104 files), and `mypy app` (83 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 59 passed in 78.89s, 92% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 6 to `main`, tagged `v0.6`, and pushed to `origin`.

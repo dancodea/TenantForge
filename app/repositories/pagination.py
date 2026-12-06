@@ -2,8 +2,12 @@ import base64
 import json
 import uuid
 from datetime import datetime
+from typing import Any
 
 from fastapi import Request
+from sqlalchemy import Select, and_, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.core.errors import ValidationError
 
@@ -54,3 +58,52 @@ def reject_unknown_query_params(request: Request, allowed: frozenset[str]) -> No
             f"Unknown query parameter(s): {', '.join(unknown)}.",
             details={"unknown_params": unknown},
         )
+
+
+async def paginate_keyset[ModelT](
+    session: AsyncSession,
+    stmt: Select[ModelT],
+    *,
+    sort_col: InstrumentedAttribute[Any],
+    id_col: InstrumentedAttribute[uuid.UUID],
+    limit: int,
+    cursor: str | None = None,
+    descending: bool = True,
+    is_datetime: bool = True,
+) -> tuple[list[ModelT], str | None, bool]:
+    """Execute a keyset-paginated query and return (items, next_cursor, has_more)."""
+    if cursor is not None:
+        cursor_val: datetime | str
+        if is_datetime:
+            cursor_val, cursor_id = decode_datetime_cursor(cursor)
+        else:
+            raw_val, cursor_id = decode_cursor(cursor)
+            cursor_val = str(raw_val)
+
+        if descending:
+            stmt = stmt.where(
+                or_(
+                    sort_col < cursor_val,
+                    and_(sort_col == cursor_val, id_col < cursor_id),
+                )
+            )
+        else:
+            stmt = stmt.where(
+                or_(
+                    sort_col > cursor_val,
+                    and_(sort_col == cursor_val, id_col > cursor_id),
+                )
+            )
+
+    order_expr = (sort_col.desc(), id_col.desc()) if descending else (sort_col.asc(), id_col.asc())
+    result = await session.execute(stmt.order_by(*order_expr).limit(limit + 1))
+    rows = list(result.scalars().all())
+
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = (
+        encode_cursor(getattr(items[-1], sort_col.key), getattr(items[-1], id_col.key))
+        if has_more
+        else None
+    )
+    return items, next_cursor, has_more

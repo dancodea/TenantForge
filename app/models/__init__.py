@@ -3,9 +3,11 @@ from app.models.invitation import Invitation
 from app.models.membership import Membership
 from app.models.organization import Organization
 from app.models.plan import Plan
+from app.models.project import Project
 from app.models.refresh_token import RefreshToken
 from app.models.role import Role
 from app.models.subscription import Subscription
+from app.models.task import Task
 from app.models.user import User
 
 __all__ = [
@@ -14,8 +16,10 @@ __all__ = [
     "Membership",
     "Organization",
     "Plan",
+    "Project",
     "RefreshToken",
     "Role",
     "Subscription",
+    "Task",
     "User",
 ]

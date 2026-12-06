@@ -10,7 +10,14 @@ from app.db.base import uuid7
 from app.db.session import set_tenant_context
 from tests.factories import auth_headers, create_org, create_verified_user, login_as
 
-TENANT_TABLES = ("roles", "memberships", "subscriptions", "invitations")
+TENANT_TABLES = (
+    "roles",
+    "memberships",
+    "subscriptions",
+    "invitations",
+    "projects",
+    "tasks",
+)
 
 
 async def _setup_two_tenants(
@@ -26,7 +33,7 @@ async def _setup_two_tenants(
     org_a = await create_org(client, tokens_a["access_token"], name="Tenant Alpha", slug="tenant-a")
     org_b = await create_org(client, tokens_b["access_token"], name="Tenant Beta", slug="tenant-b")
 
-    # Seed an invitation in each org so invitations is also populated for RLS checks
+    # Seed an invitation, project, and task in each org for RLS checks
     assert (
         await client.post(
             f"/api/v1/organizations/{org_a['id']}/invitations",
@@ -42,6 +49,41 @@ async def _setup_two_tenants(
         )
     ).status_code == 201
 
+    proj_a = (
+        await client.post(
+            f"/api/v1/organizations/{org_a['id']}/projects",
+            json={"name": "Alpha Project"},
+            headers=auth_headers(tokens_a["access_token"]),
+        )
+    ).json()
+    proj_b = (
+        await client.post(
+            f"/api/v1/organizations/{org_b['id']}/projects",
+            json={"name": "Beta Project"},
+            headers=auth_headers(tokens_b["access_token"]),
+        )
+    ).json()
+
+    task_a = (
+        await client.post(
+            f"/api/v1/organizations/{org_a['id']}/projects/{proj_a['id']}/tasks",
+            json={"title": "Alpha Task"},
+            headers=auth_headers(tokens_a["access_token"]),
+        )
+    ).json()
+    task_b = (
+        await client.post(
+            f"/api/v1/organizations/{org_b['id']}/projects/{proj_b['id']}/tasks",
+            json={"title": "Beta Task"},
+            headers=auth_headers(tokens_b["access_token"]),
+        )
+    ).json()
+
+    org_a["project_id"] = proj_a["id"]
+    org_a["task_id"] = task_a["id"]
+    org_b["project_id"] = proj_b["id"]
+    org_b["task_id"] = task_b["id"]
+
     return tokens_a, tokens_b, org_a, org_b
 
 
@@ -49,7 +91,7 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
     client: AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    tokens_a, _, _, org_b = await _setup_two_tenants(client, db_session)
+    tokens_a, _, org_a, org_b = await _setup_two_tenants(client, db_session)
     headers_a = auth_headers(tokens_a["access_token"])
     org_b_id = org_b["id"]
 
@@ -69,6 +111,19 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
         ("GET", f"/api/v1/organizations/{org_b_id}/members", None),
         ("GET", f"/api/v1/organizations/{org_b_id}/invitations", None),
         ("POST", f"/api/v1/organizations/{org_b_id}/invitations", {"email": "x@example.com"}),
+        ("GET", f"/api/v1/organizations/{org_b_id}/projects", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/projects/{org_b['project_id']}", None),
+        ("POST", f"/api/v1/organizations/{org_b_id}/projects", {"name": "Steal"}),
+        ("GET", f"/api/v1/organizations/{org_b_id}/tasks", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/tasks/{org_b['task_id']}", None),
+        # Also verify org A's own path cannot access org B's project/task IDs
+        ("GET", f"/api/v1/organizations/{org_a['id']}/projects/{org_b['project_id']}", None),
+        ("GET", f"/api/v1/organizations/{org_a['id']}/tasks/{org_b['task_id']}", None),
+        (
+            "POST",
+            f"/api/v1/organizations/{org_a['id']}/projects/{org_b['project_id']}/tasks",
+            {"title": "Cross-tenant task"},
+        ),
     ]:
         resp = await client.request(method, path, json=body, headers=headers_a)
         assert resp.status_code == 404, f"{method} {path} returned {resp.status_code}"
@@ -194,5 +249,34 @@ async def test_composite_fk_prevents_cross_tenant_role_assignment(
             )
     assert (
         "fk_memberships_org_id_role_id_roles" in str(exc_info.value)
+        or "foreign key" in str(exc_info.value).lower()
+    )
+
+
+async def test_composite_fk_prevents_task_pointing_to_other_tenants_project(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, _, org_a, org_b = await _setup_two_tenants(client, db_session)
+    org_a_id = uuid.UUID(str(org_a["id"]))
+    org_b_project_id = uuid.UUID(str(org_b["project_id"]))
+
+    await set_tenant_context(db_session, org_a_id)
+    with pytest.raises(DBAPIError) as exc_info:
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text(
+                    "INSERT INTO tasks "
+                    "(id, org_id, project_id, title, description, status, priority) "
+                    "VALUES (:id, :org_id, :project_id, 'Cross-tenant', '', 'todo', 'medium')"
+                ),
+                {
+                    "id": uuid7(),
+                    "org_id": org_a_id,
+                    "project_id": org_b_project_id,
+                },
+            )
+    assert (
+        "fk_tasks_org_id_project_id_projects" in str(exc_info.value)
         or "foreign key" in str(exc_info.value).lower()
     )
