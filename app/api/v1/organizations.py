@@ -1,5 +1,6 @@
 from typing import Annotated
 
+from arq import ArqRedis
 from fastapi import APIRouter, Depends, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,11 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import (
     Principal,
     TenantPrincipal,
+    get_arq_pool,
     get_redis,
     require,
     require_verified_user,
 )
 from app.db.session import get_db, get_tenant_db
+from app.schemas.member import TransferOwnershipRequest
 from app.schemas.organization import (
     CreateOrganizationRequest,
     DeleteOrganizationRequest,
@@ -20,6 +23,7 @@ from app.schemas.organization import (
     UpdateOrganizationRequest,
     UpdateOrganizationSettingsRequest,
 )
+from app.services.member_service import MemberService
 from app.services.organization_service import OrganizationService
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
@@ -119,3 +123,36 @@ async def update_organization_settings(
     """Validate and update organization settings JSON."""
     service = OrganizationService(db, redis)
     return await service.update_settings(tenant, payload)
+
+
+@router.post(
+    "/{org_id}/leave",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Leave organization",
+)
+async def leave_organization(
+    tenant: Annotated[TenantPrincipal, Depends(require("org:read"))],
+    db: Annotated[AsyncSession, Depends(get_tenant_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> Response:
+    """Allow the caller to leave the organization (owner must transfer first)."""
+    service = MemberService(db, redis)
+    await service.leave_organization(tenant)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{org_id}/transfer-ownership",
+    response_model=OrganizationResponse,
+    summary="Transfer organization ownership",
+)
+async def transfer_ownership(
+    payload: TransferOwnershipRequest,
+    tenant: Annotated[TenantPrincipal, Depends(require("org:transfer"))],
+    db: Annotated[AsyncSession, Depends(get_tenant_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
+) -> OrganizationResponse:
+    """Transfer organization ownership to another active member (requires password)."""
+    service = MemberService(db, redis, arq_pool)
+    return await service.transfer_ownership(tenant, payload)

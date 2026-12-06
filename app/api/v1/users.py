@@ -9,12 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import Principal, get_arq_pool, get_current_principal, get_redis
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.schemas.invitation import UserInvitationListResponse
 from app.schemas.user import (
     SessionListResponse,
     UpdateProfileRequest,
     UserOrganizationListResponse,
     UserProfileResponse,
 )
+from app.services.invitation_service import InvitationService
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -98,6 +100,22 @@ async def list_my_organizations(
     """Return organizations the authenticated user belongs to with their role in each."""
     service = UserService(db, redis, settings)
     return await service.list_organizations(principal.user)
+
+
+@router.get(
+    "/me/invitations",
+    response_model=UserInvitationListResponse,
+    summary="List pending invitations for the current user",
+)
+async def list_my_invitations(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UserInvitationListResponse:
+    """Return pending invitations addressed to the authenticated user's email."""
+    service = InvitationService(db, redis, settings)
+    return await service.list_user_invitations(principal.user)
 
 
 @router.delete(

@@ -10,7 +10,7 @@ from app.db.base import uuid7
 from app.db.session import set_tenant_context
 from tests.factories import auth_headers, create_org, create_verified_user, login_as
 
-TENANT_TABLES_PHASE_4 = ("roles", "memberships", "subscriptions")
+TENANT_TABLES = ("roles", "memberships", "subscriptions", "invitations")
 
 
 async def _setup_two_tenants(
@@ -25,6 +25,23 @@ async def _setup_two_tenants(
 
     org_a = await create_org(client, tokens_a["access_token"], name="Tenant Alpha", slug="tenant-a")
     org_b = await create_org(client, tokens_b["access_token"], name="Tenant Beta", slug="tenant-b")
+
+    # Seed an invitation in each org so invitations is also populated for RLS checks
+    assert (
+        await client.post(
+            f"/api/v1/organizations/{org_a['id']}/invitations",
+            json={"email": "invite.a@example.com"},
+            headers=auth_headers(tokens_a["access_token"]),
+        )
+    ).status_code == 201
+    assert (
+        await client.post(
+            f"/api/v1/organizations/{org_b['id']}/invitations",
+            json={"email": "invite.b@example.com"},
+            headers=auth_headers(tokens_b["access_token"]),
+        )
+    ).status_code == 201
+
     return tokens_a, tokens_b, org_a, org_b
 
 
@@ -43,6 +60,15 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
         ("DELETE", f"/api/v1/organizations/{org_b_id}", {"slug": "tenant-b"}),
         ("GET", f"/api/v1/organizations/{org_b_id}/settings", None),
         ("PATCH", f"/api/v1/organizations/{org_b_id}/settings", {"timezone": "UTC"}),
+        ("GET", f"/api/v1/organizations/{org_b_id}/roles", None),
+        (
+            "POST",
+            f"/api/v1/organizations/{org_b_id}/roles",
+            {"name": "x", "permissions": ["org:read"]},
+        ),
+        ("GET", f"/api/v1/organizations/{org_b_id}/members", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/invitations", None),
+        ("POST", f"/api/v1/organizations/{org_b_id}/invitations", {"email": "x@example.com"}),
     ]:
         resp = await client.request(method, path, json=body, headers=headers_a)
         assert resp.status_code == 404, f"{method} {path} returned {resp.status_code}"
@@ -77,7 +103,7 @@ async def test_direct_sql_as_tf_app_with_context_a_cannot_see_b_rows(
 
     await set_tenant_context(db_session, org_a_id)
 
-    for table in TENANT_TABLES_PHASE_4:
+    for table in TENANT_TABLES:
         b_rows = (
             await db_session.execute(
                 text(f"SELECT id FROM {table} WHERE org_id = :org_b"),
@@ -100,7 +126,7 @@ async def test_direct_sql_as_tf_app_with_no_context_returns_zero_rows(
 
     # Clear any prior transaction-local setting (empty string and RESET)
     await db_session.execute(text("SELECT set_config('app.current_org', '', true)"))
-    for table in TENANT_TABLES_PHASE_4:
+    for table in TENANT_TABLES:
         rows = (await db_session.execute(text(f"SELECT id FROM {table}"))).fetchall()
         assert rows == [], f"{table} returned rows without tenant context"
 

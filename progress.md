@@ -11,7 +11,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | 2 | Identity core | Done | v0.2 | Users, refresh tokens, auth endpoints 5–9 & 19–20, 22–23 |
 | 3 | Email flows and the worker | Done | v0.3 | ARQ worker, Mailpit email adapter, endpoints 10–14 |
 | 4 | Organizations and the tenant wall | Done | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
-| 5 | Members, roles and invitations | Pending | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
+| 5 | Members, roles and invitations | Done | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
 | 6 | The sample product | Pending | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
 | 7 | API keys and unified principals | Pending | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
 | 8 | Rate limits, usage and billing | Pending | v0.8 | Redis Lua token bucket, usage 70–73, billing 74–77 |
@@ -146,3 +146,25 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -v --cov=app --cov-report=term-missing`: 51 passed in 22.90s, 92% total coverage.
 - **Git / GitHub:**
   - Committed Phase 4 to `main`, tagged `v0.4`, and pushed to `origin`.
+
+### 2026-12-06 — Phase 5: Members, Roles, and Invitations (Completed)
+- **Database, Models & Email Templates:**
+  - `app/db/migrations/versions/0006_create_invitations.py` (`0006_invitations`): Created `invitations` table with partial unique index for active `(org_id, email)`, composite FK `(org_id, role_id) -> roles(org_id, id) ON DELETE SET NULL (role_id)`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, and `SECURITY DEFINER` lookup functions `tf_get_invitation_by_token_hash(varchar)` and `tf_list_user_invitations(citext)` owned by `tf_admin`.
+  - `app/models/invitation.py` (exported in `app/models/__init__.py`) and `app/integrations/templates/`: Added `Invitation` model plus `invitation` and `ownership_transferred` HTML + text Jinja2 templates.
+- **Pagination, Plan Limits, Schemas & Repositories:**
+  - `app/repositories/pagination.py`: Added reusable keyset cursor encoding/decoding and `reject_unknown_query_params` (`400` on unknown query parameters).
+  - `app/services/plan_limits.py`: Added reusable `enforce_plan_count_limit` returning `402 plan_limit_reached` with upgrade hint.
+  - Added `app/schemas/role.py`, `app/schemas/member.py`, `app/schemas/invitation.py`, `app/repositories/invitation_repository.py`, and extended `RoleRepository` and `MembershipRepository`.
+- **Services & Endpoints (25, 30, 33–49):**
+  - `app/services/role_service.py` & `app/api/v1/roles.py`: Implemented `GET /permissions` (#44), `GET /organizations/{org_id}/roles` (#45), `POST /organizations/{org_id}/roles` (#46), `GET /organizations/{org_id}/roles/{role_id}` (#47), `PATCH /organizations/{org_id}/roles/{role_id}` (#48, invalidates RBAC cache), and `DELETE /organizations/{org_id}/roles/{role_id}` (#49, `409` with `member_count` or `pending_invitations`). Enforced anti-escalation, owner-only permission protection, and system-role immutability.
+  - `app/services/member_service.py`, `app/api/v1/members.py`, & `app/api/v1/organizations.py`: Implemented `GET /organizations/{org_id}/members` (#33), `GET /organizations/{org_id}/members/{user_id}` (#34), `PATCH /organizations/{org_id}/members/{user_id}` (#35, blocks self-change, owner-change, escalation), `DELETE /organizations/{org_id}/members/{user_id}` (#36, blocks owner removal), `POST /organizations/{org_id}/leave` (#37), and `POST /organizations/{org_id}/transfer-ownership` (#30, password check, atomic role swap, queues emails).
+  - `app/services/invitation_service.py`, `app/api/v1/invitations.py`, & `app/api/v1/users.py`: Implemented `POST /organizations/{org_id}/invitations` (#38, domain check, member plan limit, re-invite replacement), `GET /organizations/{org_id}/invitations` (#39), `DELETE /organizations/{org_id}/invitations/{invitation_id}` (#40), `POST /organizations/{org_id}/invitations/{invitation_id}/resend` (#41), `GET /invitations/{token}` (#42), `POST /invitations/{token}/accept` (#43, verified email match + member plan limit), and `GET /users/me/invitations` (#25).
+- **Fixes & Tests:**
+  - Updated `invitations` composite FK to `ON DELETE SET NULL (role_id)` with `LEFT JOIN roles` in lookups + pending-invitation guard in `RoleService.delete_role`, allowing unused custom roles to be deleted even after historical accepted/revoked invitations exist.
+  - Added `tests/integration/test_roles_members_invitations.py` and expanded `tests/security/test_tenant_isolation.py` to cover `invitations` RLS and `/roles`, `/members`, `/invitations` cross-tenant `404` isolation.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0006_invitations` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (92 files), and `mypy app` (72 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 55 passed in 51.17s, 91% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 5 to `main`, tagged `v0.5`, and pushed to `origin`.

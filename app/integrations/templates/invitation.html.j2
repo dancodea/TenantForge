@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html>
+<body>
+  <p>Hello,</p>
+  <p>{{ inviter_name }} has invited you to join <strong>{{ org_name }}</strong> on TenantForge with the role <strong>{{ role_name }}</strong>.</p>
+  <p><a href="{{ accept_url }}">View &amp; Accept Invitation</a></p>
+  <p>Or use this invitation token with <code>GET /api/v1/invitations/{{ token }}</code> and <code>POST /api/v1/invitations/{{ token }}/accept</code>:</p>
+  <pre>{{ token }}</pre>
+  <p>This invitation expires in 7 days.</p>
+</body>
+</html>
