@@ -36,7 +36,7 @@ _LIST_ORG_TASKS_PARAMS = _LIST_PROJECT_TASKS_PARAMS | {"project_id"}
 async def create_task(
     project_id: uuid.UUID,
     payload: CreateTaskRequest,
-    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> TaskResponse:
     """Create a task inside an active project."""
@@ -52,7 +52,7 @@ async def create_task(
 async def list_project_tasks(
     project_id: uuid.UUID,
     request: Request,
-    tenant: Annotated[TenantPrincipal, Depends(require("tasks:read"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:read", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     cursor: str | None = None,
@@ -89,7 +89,7 @@ async def list_project_tasks(
 )
 async def list_org_tasks(
     request: Request,
-    tenant: Annotated[TenantPrincipal, Depends(require("tasks:read"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:read", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     cursor: str | None = None,
@@ -127,7 +127,7 @@ async def list_org_tasks(
 )
 async def get_task(
     task_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("tasks:read"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("tasks:read", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> TaskResponse:
     """Return one task by ID."""
@@ -143,7 +143,7 @@ async def get_task(
 async def update_task(
     task_id: uuid.UUID,
     payload: UpdateTaskRequest,
-    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> TaskResponse:
     """Partially update a task (including status transitions)."""
@@ -158,7 +158,7 @@ async def update_task(
 )
 async def delete_task(
     task_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("tasks:delete"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("tasks:delete", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> Response:
     """Delete a task."""
@@ -175,7 +175,7 @@ async def delete_task(
 async def assign_task(
     task_id: uuid.UUID,
     payload: AssignTaskRequest,
-    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> TaskResponse:
     """Assign or unassign a task to a member of the same organization."""

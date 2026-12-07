@@ -1,6 +1,8 @@
 import hashlib
 import hmac
+import re
 import secrets
+import string
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -148,3 +150,23 @@ def hash_token(token: str) -> str:
 def constant_time_equals(a: str, b: str) -> bool:
     """Compare two strings using constant-time equality."""
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+_API_KEY_ALPHABET = string.ascii_letters + string.digits
+_API_KEY_PATTERN = re.compile(r"^tf_live_([A-Za-z0-9]{8})_([A-Za-z0-9]{32})$")
+
+
+def generate_api_key() -> tuple[str, str, str]:
+    """Generate an API key returning (full_key, 8-char prefix, sha256_hash)."""
+    prefix = "".join(secrets.choice(_API_KEY_ALPHABET) for _ in range(8))
+    secret = "".join(secrets.choice(_API_KEY_ALPHABET) for _ in range(32))
+    full_key = f"tf_live_{prefix}_{secret}"
+    return full_key, prefix, hash_token(full_key)
+
+
+def parse_api_key_prefix(raw_key: str) -> str | None:
+    """Extract the 8-character prefix from a tf_live_<8>_<32> key or return None."""
+    match = _API_KEY_PATTERN.match(raw_key.strip())
+    if match is None:
+        return None
+    return match.group(1)

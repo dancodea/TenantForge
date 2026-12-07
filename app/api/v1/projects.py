@@ -29,7 +29,7 @@ _LIST_PROJECTS_PARAMS = frozenset({"limit", "cursor", "status", "q", "sort"})
 )
 async def create_project(
     payload: CreateProjectRequest,
-    tenant: Annotated[TenantPrincipal, Depends(require("projects:write"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Create a project in the organization after enforcing plan limits."""
@@ -44,7 +44,7 @@ async def create_project(
 )
 async def list_projects(
     request: Request,
-    tenant: Annotated[TenantPrincipal, Depends(require("projects:read"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:read", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     cursor: str | None = None,
@@ -72,7 +72,7 @@ async def list_projects(
 )
 async def get_project(
     project_id: uuid.UUID,
-    tenant: Annotated[TenantPrincipal, Depends(require("projects:read"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:read", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectDetailResponse:
     """Return one project with task counts."""
@@ -88,7 +88,7 @@ async def get_project(
 async def update_project(
     project_id: uuid.UUID,
     payload: UpdateProjectRequest,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Partially update an active project."""
@@ -103,7 +103,7 @@ async def update_project(
 )
 async def delete_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:delete"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("projects:delete", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> Response:
     """Delete a project and all its tasks."""
@@ -119,7 +119,7 @@ async def delete_project(
 )
 async def archive_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Archive a project so its tasks become read-only."""
@@ -134,7 +134,7 @@ async def archive_project(
 )
 async def restore_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write"))],
+    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Restore an archived project to active status."""

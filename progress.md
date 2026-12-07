@@ -13,7 +13,7 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
 | 4 | Organizations and the tenant wall | Done | v0.4 | RLS, `tf_app`/`tf_migrator`, tenant isolation tests, ADR |
 | 5 | Members, roles and invitations | Done | v0.5 | Roles 44–49, members 33–37, transfer 30, invitations 25, 38–43 |
 | 6 | The sample product | Done | v0.6 | Projects 56–62, tasks 63–69, keyset pagination, isolation tests |
-| 7 | API keys and unified principals | Pending | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
+| 7 | API keys and unified principals | Done | v0.7 | API keys 50–55, `X-API-Key` auth, scopes, rotation grace |
 | 8 | Rate limits, usage and billing | Pending | v0.8 | Redis Lua token bucket, usage 70–73, billing 74–77 |
 | 9 | Audit logs, outbox and webhooks | Pending | v0.9 | Append-only audit 78–80, outbox, webhooks 81–89, receiver script |
 | 10 | Two factor, admin and polish | Pending | v0.10 | MFA 15–18, admin 90–94, user delete 21, idempotency |
@@ -189,3 +189,23 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -v --cov=app --cov-report=term-missing`: 59 passed in 78.89s, 92% total coverage.
 - **Git / GitHub:**
   - Committed Phase 6 to `main`, tagged `v0.6`, and pushed to `origin`.
+
+### 2026-12-07 — Phase 7: API Keys and Unified Principals (Completed)
+- **Database, Models, Security & Templates:**
+  - `app/db/migrations/versions/0008_create_api_keys.py` (`0008_api_keys`): Created `api_keys` table with unique `prefix` & `key_hash`, partial active indexes, `ENABLE` + `FORCE ROW LEVEL SECURITY`, and `SECURITY DEFINER` `tf_lookup_api_key_by_prefix(varchar)` owned by `tf_admin`.
+  - Added `app/models/api_key.py` (exported in `app/models/__init__.py`) and `app/integrations/templates/api_key_created.*` Jinja2 templates.
+  - `app/core/security.py`: Added `generate_api_key` (`tf_live_<8>_<32>`) and `parse_api_key_prefix`.
+- **Unified Principal & `X-API-Key` Auth:**
+  - `app/api/deps.py`: Extended `Principal` and `get_current_principal` to accept `X-API-Key` (`APIKeyHeader`) alongside Bearer JWTs, added `UserPrincipal` / `get_current_user_principal` for user-only endpoints, added 60-second Redis-throttled `last_used_at` updates, rejected cross-org API keys with `403`, and added `allow_api_key` flag on `require(permission, allow_api_key=...)`.
+  - Updated `app/api/v1/projects.py` (#56–62) and `app/api/v1/tasks.py` (#63–69) with `allow_api_key=True`; kept `auth.py`, `users.py`, `organizations.py`, `members.py`, `invitations.py`, `roles.py`, and `api_keys.py` user-only.
+- **Schemas, Repository, Service & Endpoints (50–55):**
+  - Added `app/schemas/api_key.py`, `app/repositories/api_key_repository.py`, `app/services/api_key_service.py`, and `app/api/v1/api_keys.py` (mounted in `app/api/v1/router.py`).
+  - Implemented `POST /api-keys` (#50, plan limit check -> `402`, notification email), `GET /api-keys` (#51), `GET /api-keys/{key_id}` (#52), `PATCH /api-keys/{key_id}` (#53), `POST /api-keys/{key_id}/rotate` (#54, 24-hour old-key grace period), and `DELETE /api-keys/{key_id}` (#55, immediate revocation).
+- **Tests:**
+  - Extended `tests/unit/test_security.py`, added `tests/integration/test_api_keys.py`, and expanded `tests/security/test_tenant_isolation.py` to cover `api_keys` RLS and prove an API key of Org A is rejected with `403` on Org B's path.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0008_api_keys` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (111 files), and `mypy app` (89 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 63 passed in 87.27s, 92% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 7 to `main`, tagged `v0.7`, and pushed to `origin`.

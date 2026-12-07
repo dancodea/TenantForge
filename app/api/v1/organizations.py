@@ -6,8 +6,8 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    Principal,
     TenantPrincipal,
+    UserPrincipal,
     get_arq_pool,
     get_redis,
     require,
@@ -37,7 +37,7 @@ router = APIRouter(prefix="/organizations", tags=["organizations"])
 )
 async def create_organization(
     payload: CreateOrganizationRequest,
-    principal: Annotated[Principal, Depends(require_verified_user)],
+    principal: Annotated[UserPrincipal, Depends(require_verified_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> OrganizationResponse:

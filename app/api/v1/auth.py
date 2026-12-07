@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, get_arq_pool, get_current_principal, get_redis
+from app.api.deps import (
+    UserPrincipal,
+    get_arq_pool,
+    get_current_user_principal,
+    get_redis,
+)
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.auth import (
@@ -98,7 +103,7 @@ async def refresh_token(
     summary="Log out of the current session",
 )
 async def logout(
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[UserPrincipal, Depends(get_current_user_principal)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -115,7 +120,7 @@ async def logout(
     summary="Log out of all sessions",
 )
 async def logout_all(
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[UserPrincipal, Depends(get_current_user_principal)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -150,7 +155,7 @@ async def verify_email(
     summary="Resend email verification",
 )
 async def resend_verification(
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[UserPrincipal, Depends(get_current_user_principal)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
     arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],
@@ -203,7 +208,7 @@ async def reset_password(
 )
 async def change_password(
     payload: ChangePasswordRequest,
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[UserPrincipal, Depends(get_current_user_principal)],
     db: Annotated[AsyncSession, Depends(get_db)],
     redis: Annotated[Redis, Depends(get_redis)],
     arq_pool: Annotated[ArqRedis, Depends(get_arq_pool)],

@@ -9,9 +9,11 @@ from app.core.security import (
     constant_time_equals,
     create_access_token,
     decode_access_token,
+    generate_api_key,
     generate_refresh_token,
     hash_password,
     hash_token,
+    parse_api_key_prefix,
     validate_password_policy,
     verify_password,
 )
@@ -91,3 +93,13 @@ def test_refresh_token_generation_and_hashing() -> None:
     assert digest == hash_token(raw)
     assert constant_time_equals("abc", "abc") is True
     assert constant_time_equals("abc", "abd") is False
+
+
+def test_api_key_generation_and_prefix_parsing() -> None:
+    full_key, prefix, key_hash = generate_api_key()
+    assert full_key.startswith(f"tf_live_{prefix}_")
+    assert len(prefix) == 8
+    assert len(key_hash) == 64
+    assert parse_api_key_prefix(full_key) == prefix
+    assert parse_api_key_prefix("invalid_key") is None
+    assert parse_api_key_prefix("tf_live_short_secret") is None

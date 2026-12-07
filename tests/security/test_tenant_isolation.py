@@ -17,6 +17,7 @@ TENANT_TABLES = (
     "invitations",
     "projects",
     "tasks",
+    "api_keys",
 )
 
 
@@ -79,10 +80,27 @@ async def _setup_two_tenants(
         )
     ).json()
 
+    key_a = (
+        await client.post(
+            f"/api/v1/organizations/{org_a['id']}/api-keys",
+            json={"name": "Alpha Key", "scopes": ["projects:read", "tasks:read"]},
+            headers=auth_headers(tokens_a["access_token"]),
+        )
+    ).json()
+    key_b = (
+        await client.post(
+            f"/api/v1/organizations/{org_b['id']}/api-keys",
+            json={"name": "Beta Key", "scopes": ["projects:read", "tasks:read"]},
+            headers=auth_headers(tokens_b["access_token"]),
+        )
+    ).json()
+
     org_a["project_id"] = proj_a["id"]
     org_a["task_id"] = task_a["id"]
+    org_a["api_key"] = key_a["key"]
     org_b["project_id"] = proj_b["id"]
     org_b["task_id"] = task_b["id"]
+    org_b["api_key_id"] = key_b["id"]
 
     return tokens_a, tokens_b, org_a, org_b
 
@@ -116,6 +134,8 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
         ("POST", f"/api/v1/organizations/{org_b_id}/projects", {"name": "Steal"}),
         ("GET", f"/api/v1/organizations/{org_b_id}/tasks", None),
         ("GET", f"/api/v1/organizations/{org_b_id}/tasks/{org_b['task_id']}", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/api-keys", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/api-keys/{org_b['api_key_id']}", None),
         # Also verify org A's own path cannot access org B's project/task IDs
         ("GET", f"/api/v1/organizations/{org_a['id']}/projects/{org_b['project_id']}", None),
         ("GET", f"/api/v1/organizations/{org_a['id']}/tasks/{org_b['task_id']}", None),
@@ -280,3 +300,19 @@ async def test_composite_fk_prevents_task_pointing_to_other_tenants_project(
         "fk_tasks_org_id_project_id_projects" in str(exc_info.value)
         or "foreign key" in str(exc_info.value).lower()
     )
+
+
+async def test_api_key_of_org_a_rejected_on_org_b_path(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, _, org_a, org_b = await _setup_two_tenants(client, db_session)
+    api_key_a = str(org_a["api_key"])
+    org_b_id = org_b["id"]
+
+    resp = await client.get(
+        f"/api/v1/organizations/{org_b_id}/projects",
+        headers={"X-API-Key": api_key_a},
+    )
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "permission_denied"

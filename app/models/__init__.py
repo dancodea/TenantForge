@@ -1,3 +1,4 @@
+from app.models.api_key import ApiKey
 from app.models.email_token import EmailToken
 from app.models.invitation import Invitation
 from app.models.membership import Membership
@@ -11,6 +12,7 @@ from app.models.task import Task
 from app.models.user import User
 
 __all__ = [
+    "ApiKey",
     "EmailToken",
     "Invitation",
     "Membership",

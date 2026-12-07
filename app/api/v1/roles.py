@@ -5,7 +5,13 @@ from fastapi import APIRouter, Depends, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, TenantPrincipal, get_current_principal, get_redis, require
+from app.api.deps import (
+    TenantPrincipal,
+    UserPrincipal,
+    get_current_user_principal,
+    get_redis,
+    require,
+)
 from app.db.session import get_tenant_db
 from app.schemas.role import (
     CreateRoleRequest,
@@ -25,7 +31,7 @@ router = APIRouter(tags=["roles-and-permissions"])
     summary="List all platform permissions",
 )
 async def list_permissions(
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    _principal: Annotated[UserPrincipal, Depends(get_current_user_principal)],
 ) -> PermissionListResponse:
     """Return the fixed catalogue of permissions with descriptions."""
     return RoleService.list_permissions()

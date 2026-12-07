@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    api_keys,
     auth,
     health,
     invitations,
@@ -20,5 +21,6 @@ api_v1_router.include_router(organizations.router)
 api_v1_router.include_router(members.router)
 api_v1_router.include_router(invitations.router)
 api_v1_router.include_router(roles.router)
+api_v1_router.include_router(api_keys.router)
 api_v1_router.include_router(projects.router)
 api_v1_router.include_router(tasks.router)
