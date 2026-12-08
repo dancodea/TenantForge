@@ -19,6 +19,7 @@ from app.schemas.billing import (
     SubscriptionPlanInfo,
     SubscriptionResponse,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 
 
 class BillingService:
@@ -118,6 +119,28 @@ class BillingService:
         )
         await self._subscriptions.create(new_sub)
         tenant.organization.plan_id = target_plan.id
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="subscription.changed",
+            resource_type="subscription",
+            resource_id=new_sub.id,
+            metadata={"from_plan": current_plan.code, "to_plan": target_plan.code},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="subscription.changed",
+            data={
+                "subscription_id": str(new_sub.id),
+                "from_plan": current_plan.code,
+                "to_plan": target_plan.code,
+            },
+        )
         await self._session.commit()
         await self._redis.delete(f"org:plan:{tenant.org_id}")
 
@@ -156,6 +179,18 @@ class BillingService:
         sub.cancel_at_period_end = True
         await self._session.flush()
         await self._session.refresh(sub)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="subscription.cancelled",
+            resource_type="subscription",
+            resource_id=sub.id,
+            metadata={"plan_code": plan.code},
+        )
         return self._to_response(sub, plan)
 
     async def resume_subscription(self, tenant: TenantPrincipal) -> SubscriptionResponse:
@@ -173,4 +208,16 @@ class BillingService:
         sub.cancel_at_period_end = False
         await self._session.flush()
         await self._session.refresh(sub)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="subscription.resumed",
+            resource_type="subscription",
+            resource_id=sub.id,
+            metadata={"plan_code": plan.code},
+        )
         return self._to_response(sub, plan)

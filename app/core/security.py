@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import re
@@ -11,9 +12,10 @@ from pathlib import Path
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import Settings
-from app.core.errors import AuthenticationError, ValidationError
+from app.core.errors import AuthenticationError, InternalError, ValidationError
 from app.db.base import uuid7
 
 _PASSWORD_HASHER = PasswordHasher()
@@ -170,3 +172,75 @@ def parse_api_key_prefix(raw_key: str) -> str | None:
     if match is None:
         return None
     return match.group(1)
+
+
+def _get_fernet(settings: Settings) -> Fernet:
+    """Return a Fernet instance, normalizing arbitrary key strings via SHA-256."""
+    raw = settings.encryption_key.encode("utf-8")
+    try:
+        decoded = base64.urlsafe_b64decode(raw)
+        if len(decoded) == 32:
+            return Fernet(raw)
+    except Exception:
+        pass
+    derived = base64.urlsafe_b64encode(hashlib.sha256(raw).digest())
+    return Fernet(derived)
+
+
+def encrypt_secret(plaintext: str, settings: Settings) -> str:
+    """Encrypt a sensitive string using symmetric Fernet encryption."""
+    return _get_fernet(settings).encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(ciphertext: str, settings: Settings) -> str:
+    """Decrypt a Fernet-encrypted secret string."""
+    try:
+        return _get_fernet(settings).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except InvalidToken as exc:
+        raise InternalError("Stored secret could not be decrypted.") from exc
+
+
+def generate_webhook_secret() -> str:
+    """Generate a high-entropy webhook signing secret."""
+    return f"whsec_{secrets.token_urlsafe(32)}"
+
+
+def compute_webhook_signature(secret: str, timestamp: int, raw_body: bytes) -> str:
+    """Compute X-TenantForge-Signature header value: t=<ts>,v1=<hex>."""
+    signed_payload = f"{timestamp}.".encode() + raw_body
+    digest = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return f"t={timestamp},v1={digest}"
+
+
+def verify_webhook_signature(
+    secret: str,
+    signature_header: str,
+    raw_body: bytes,
+    *,
+    max_age_seconds: int = 300,
+    now: int | None = None,
+) -> bool:
+    """Verify X-TenantForge-Signature with replay-window protection."""
+    parts: dict[str, str] = {}
+    for segment in signature_header.split(","):
+        if "=" not in segment:
+            continue
+        k, v = segment.strip().split("=", 1)
+        parts[k] = v
+
+    raw_ts = parts.get("t")
+    sig_hex = parts.get("v1")
+    if raw_ts is None or sig_hex is None:
+        return False
+    try:
+        ts = int(raw_ts)
+    except ValueError:
+        return False
+
+    current_ts = int(datetime.now(UTC).timestamp()) if now is None else now
+    if abs(current_ts - ts) > max_age_seconds:
+        return False
+
+    expected_header = compute_webhook_signature(secret, ts, raw_body)
+    expected_hex = expected_header.split("v1=", 1)[1]
+    return hmac.compare_digest(expected_hex, sig_hex.lower())

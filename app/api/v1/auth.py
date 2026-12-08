@@ -122,7 +122,7 @@ async def logout(
 ) -> Response:
     """Revoke the current session family and denylist the access token sid."""
     service = AuthService(db, redis, settings)
-    await service.logout(session_id=principal.session_id)
+    await service.logout(session_id=principal.session_id, user_id=principal.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

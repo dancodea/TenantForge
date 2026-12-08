@@ -5,11 +5,15 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.core.config import Settings
 from app.db.base import uuid7
 from app.db.session import set_tenant_context
+from app.models.webhook_delivery import WebhookDelivery
+from app.models.webhook_endpoint import WebhookEndpoint
 from app.repositories.usage_repository import UsageRepository
+from app.repositories.webhook_repository import WebhookRepository
 from tests.factories import auth_headers, create_org, create_verified_user, login_as
 
 TENANT_TABLES = (
@@ -21,6 +25,9 @@ TENANT_TABLES = (
     "tasks",
     "api_keys",
     "usage_daily",
+    "audit_logs",
+    "webhook_endpoints",
+    "webhook_deliveries",
 )
 
 
@@ -125,6 +132,33 @@ async def _setup_two_tenants(
         count=5,
         api_key_id=None,
     )
+
+    # Seed webhook_endpoints and webhook_deliveries in both orgs under RLS context
+    for target_org_id, target_url in (
+        (org_a_id, "https://alpha.example.com/hook"),
+        (org_b_id, "https://beta.example.com/hook"),
+    ):
+        await set_tenant_context(db_session, target_org_id)
+        wh_repo = WebhookRepository(db_session)
+        ep = await wh_repo.create_endpoint(
+            WebhookEndpoint(
+                org_id=target_org_id,
+                url=target_url,
+                secret_encrypted="encrypted-placeholder",
+                events=["project.created"],
+                is_active=True,
+            )
+        )
+        await wh_repo.create_delivery(
+            WebhookDelivery(
+                org_id=target_org_id,
+                endpoint_id=ep.id,
+                event_type="project.created",
+                payload={"id": str(uuid7()), "type": "project.created"},
+                status="pending",
+            )
+        )
+
     await db_session.execute(text("SELECT set_config('app.current_org', '', true)"))
 
     return tokens_a, tokens_b, org_a, org_b
@@ -169,6 +203,9 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
         ("PUT", f"/api/v1/organizations/{org_b_id}/subscription", {"plan_code": "pro"}),
         ("POST", f"/api/v1/organizations/{org_b_id}/subscription/cancel", None),
         ("POST", f"/api/v1/organizations/{org_b_id}/subscription/resume", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/audit-logs", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/audit-logs/export", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/webhooks", None),
         # Also verify org A's own path cannot access org B's project/task IDs
         ("GET", f"/api/v1/organizations/{org_a['id']}/projects/{org_b['project_id']}", None),
         ("GET", f"/api/v1/organizations/{org_a['id']}/tasks/{org_b['task_id']}", None),
@@ -349,3 +386,75 @@ async def test_api_key_of_org_a_rejected_on_org_b_path(
     )
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "permission_denied"
+
+
+async def test_audit_logs_update_and_delete_are_blocked_by_grants_and_trigger(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+) -> None:
+    _, _, org_a, _ = await _setup_two_tenants(client, db_session)
+    org_a_id = uuid.UUID(str(org_a["id"]))
+
+    await set_tenant_context(db_session, org_a_id)
+
+    # Layer 1: tf_app is blocked by least-privilege grants and/or append-only trigger
+    with pytest.raises(DBAPIError) as app_upd_exc:
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("UPDATE audit_logs SET action = 'tampered' WHERE org_id = :org_id"),
+                {"org_id": org_a_id},
+            )
+    app_upd_msg = str(app_upd_exc.value).lower()
+    assert "permission denied" in app_upd_msg or "append-only" in app_upd_msg
+
+    with pytest.raises(DBAPIError) as app_del_exc:
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("DELETE FROM audit_logs WHERE org_id = :org_id"),
+                {"org_id": org_a_id},
+            )
+    app_del_msg = str(app_del_exc.value).lower()
+    assert "permission denied" in app_del_msg or "append-only" in app_del_msg
+
+    # Layer 2: Even the privileged admin/migration role hits the append-only trigger
+    admin_engine = create_async_engine(test_settings.admin_database_url, pool_pre_ping=True)
+    try:
+        async with admin_engine.connect() as conn:
+            outer_tx = await conn.begin()
+            admin_session = AsyncSession(
+                bind=conn,
+                expire_on_commit=False,
+                autoflush=False,
+                join_transaction_mode="create_savepoint",
+            )
+            try:
+                row_id = uuid7()
+                await admin_session.execute(
+                    text(
+                        "INSERT INTO audit_logs "
+                        "(id, org_id, actor_type, action, resource_type, metadata) "
+                        "VALUES (:id, NULL, 'system', 'trigger.test', 'system', '{}'::jsonb)"
+                    ),
+                    {"id": row_id},
+                )
+                with pytest.raises(DBAPIError) as trig_upd_exc:
+                    async with admin_session.begin_nested():
+                        await admin_session.execute(
+                            text("UPDATE audit_logs SET action = 'tampered' WHERE id = :id"),
+                            {"id": row_id},
+                        )
+                assert "append-only" in str(trig_upd_exc.value).lower()
+
+                with pytest.raises(DBAPIError) as trig_del_exc:
+                    async with admin_session.begin_nested():
+                        await admin_session.execute(
+                            text("DELETE FROM audit_logs WHERE id = :id"),
+                            {"id": row_id},
+                        )
+                assert "append-only" in str(trig_del_exc.value).lower()
+            finally:
+                await admin_session.close()
+                await outer_tx.rollback()
+    finally:
+        await admin_engine.dispose()

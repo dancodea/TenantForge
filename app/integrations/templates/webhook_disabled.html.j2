@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+  <body style="font-family: sans-serif; color: #1f2937;">
+    <h2>Webhook Endpoint Auto-Disabled</h2>
+    <p>Hi {{ full_name }},</p>
+    <p>
+      The webhook endpoint for <strong>{{ org_name }}</strong> pointing to
+      <code>{{ webhook_url }}</code> has been automatically disabled after
+      <strong>{{ consecutive_failures }}</strong> consecutive delivery failures.
+    </p>
+    <p>
+      Please verify your receiver availability and re-enable the endpoint from your
+      organization webhook settings.
+    </p>
+  </body>
+</html>

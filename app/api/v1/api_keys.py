@@ -117,10 +117,10 @@ async def rotate_api_key(
 )
 async def revoke_api_key(
     key_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("apikeys:manage"))],
+    tenant: Annotated[TenantPrincipal, Depends(require("apikeys:manage"))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> Response:
     """Revoke an API key immediately."""
     service = ApiKeyService(db)
-    await service.revoke_key(key_id)
+    await service.revoke_key(tenant, key_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

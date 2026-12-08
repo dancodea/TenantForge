@@ -24,6 +24,7 @@ from app.schemas.api_key import (
     CreateApiKeyRequest,
     UpdateApiKeyRequest,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 from app.services.plan_limits import enforce_plan_count_limit
 
 ROTATION_GRACE_HOURS = 24
@@ -149,6 +150,28 @@ class ApiKeyService:
             expires_at=expires_at,
         )
         await self._keys.create(record)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="api_key.created",
+            resource_type="api_key",
+            resource_id=record.id,
+            metadata={"name": record.name, "prefix": record.prefix, "scopes": scopes},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="api_key.created",
+            data={
+                "api_key_id": str(record.id),
+                "name": record.name,
+                "prefix": record.prefix,
+                "scopes": scopes,
+            },
+        )
         await self._session.commit()
 
         await self._enqueue_created_email(
@@ -216,6 +239,17 @@ class ApiKeyService:
 
         await self._session.flush()
         await self._session.refresh(record)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="api_key.updated",
+            resource_type="api_key",
+            resource_id=record.id,
+            metadata={"name": record.name, "prefix": record.prefix, "scopes": list(record.scopes)},
+        )
         return ApiKeyResponse.model_validate(record)
 
     async def rotate_key(
@@ -249,6 +283,21 @@ class ApiKeyService:
             expires_at=None,
         )
         await self._keys.create(new_key)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="api_key.rotated",
+            resource_type="api_key",
+            resource_id=new_key.id,
+            metadata={
+                "previous_key_id": str(old_key.id),
+                "previous_prefix": old_key.prefix,
+                "new_prefix": new_key.prefix,
+            },
+        )
         await self._session.commit()
 
         await self._enqueue_created_email(
@@ -261,7 +310,7 @@ class ApiKeyService:
         base = ApiKeyResponse.model_validate(new_key)
         return ApiKeyCreatedResponse(**base.model_dump(), key=full_key)
 
-    async def revoke_key(self, key_id: uuid.UUID) -> None:
+    async def revoke_key(self, tenant: TenantPrincipal, key_id: uuid.UUID) -> None:
         """Revoke an API key immediately."""
         record = await self._keys.get_by_id_for_update(key_id)
         if record is None:
@@ -270,3 +319,24 @@ class ApiKeyService:
             raise ConflictError("API key is already revoked.")
         record.revoked_at = datetime.now(UTC)
         await self._session.flush()
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="api_key.revoked",
+            resource_type="api_key",
+            resource_id=record.id,
+            metadata={"name": record.name, "prefix": record.prefix},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="api_key.revoked",
+            data={
+                "api_key_id": str(record.id),
+                "name": record.name,
+                "prefix": record.prefix,
+            },
+        )

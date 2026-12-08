@@ -44,6 +44,7 @@ from app.schemas.auth import (
     TokenPairResponse,
     VerifyEmailRequest,
 )
+from app.services.audit_service import record_audit_event
 
 logger = get_logger(__name__)
 
@@ -148,6 +149,16 @@ class AuthService:
             raise ConflictError("An account with this email already exists.") from exc
 
         raw_verify_token = await self._issue_verification_token(user)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="user.registered",
+            resource_type="user",
+            resource_id=user.id,
+            metadata={"email": user.email},
+        )
         await self._session.commit()
 
         verify_url = f"{self._settings.app_base_url}/verify-email?token={raw_verify_token}"
@@ -225,6 +236,16 @@ class AuthService:
             )
 
         raw_verify_token = await self._issue_verification_token(user)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="user.registered",
+            resource_type="user",
+            resource_id=user.id,
+            metadata={"email": user.email},
+        )
         await self._session.commit()
 
         verify_url = f"{self._settings.app_base_url}/verify-email?token={raw_verify_token}"
@@ -308,6 +329,15 @@ class AuthService:
         family_ids = await self._tokens.revoke_all_for_user(user.id, now)
         for family_id in family_ids:
             await self._denylist_session(family_id)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="auth.password.reset",
+            resource_type="user",
+            resource_id=user.id,
+        )
         await self._session.commit()
 
         await self._enqueue_email(
@@ -347,6 +377,15 @@ class AuthService:
         )
         for family_id in other_families:
             await self._denylist_session(family_id)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="auth.password.changed",
+            resource_type="user",
+            resource_id=user.id,
+        )
         await self._session.commit()
 
         await self._enqueue_email(
@@ -400,6 +439,17 @@ class AuthService:
         if user is None or not password_valid or user.status != "active":
             LOGIN_FAILURES.inc()
             await self._record_login_failure(email, ip_address)
+            await record_audit_event(
+                self._session,
+                org_id=None,
+                actor_type="user",
+                actor_id=user.id if user is not None else None,
+                action="auth.login.failed",
+                resource_type="session",
+                metadata={"email": email},
+                ip_address=ip_address,
+            )
+            await self._session.commit()
             raise AuthenticationError(
                 "Invalid email or password.",
                 code="invalid_credentials",
@@ -422,6 +472,16 @@ class AuthService:
         )
         await self._tokens.create(refresh_record)
         user.last_login_at = now
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="auth.login.succeeded",
+            resource_type="session",
+            resource_id=family_id,
+            ip_address=ip_address,
+        )
 
         access_token = create_access_token(
             user_id=user.id,
@@ -455,6 +515,17 @@ class AuthService:
         if stored.revoked_at is not None or stored.replaced_by_id is not None:
             await self._tokens.revoke_family(stored.family_id, now)
             await self._denylist_session(stored.family_id)
+            await record_audit_event(
+                self._session,
+                org_id=None,
+                actor_type="user",
+                actor_id=stored.user_id,
+                action="auth.refresh_token.reuse_detected",
+                resource_type="session",
+                resource_id=stored.family_id,
+                metadata={"token_id": str(stored.id)},
+                ip_address=ip_address,
+            )
             await self._session.commit()
             logger.warning(
                 "refresh_token_reuse_detected",
@@ -515,11 +586,20 @@ class AuthService:
             expires_in=self._settings.access_token_expire_minutes * 60,
         )
 
-    async def logout(self, *, session_id: uuid.UUID) -> None:
+    async def logout(self, *, session_id: uuid.UUID, user_id: uuid.UUID | None = None) -> None:
         """Revoke the current session family and denylist its sid in Redis."""
         now = datetime.now(UTC)
         await self._tokens.revoke_family(session_id, now)
         await self._denylist_session(session_id)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user_id,
+            action="auth.logout",
+            resource_type="session",
+            resource_id=session_id,
+        )
 
     async def logout_all(self, *, user_id: uuid.UUID) -> None:
         """Revoke every active session family for the user and denylist their sids."""
@@ -527,6 +607,16 @@ class AuthService:
         family_ids = await self._tokens.revoke_all_for_user(user_id, now)
         for family_id in family_ids:
             await self._denylist_session(family_id)
+        await record_audit_event(
+            self._session,
+            org_id=None,
+            actor_type="user",
+            actor_id=user_id,
+            action="auth.logout_all",
+            resource_type="user",
+            resource_id=user_id,
+            metadata={"revoked_sessions": len(family_ids)},
+        )
 
     async def _denylist_session(self, session_id: uuid.UUID) -> None:
         ttl_seconds = self._settings.access_token_expire_minutes * 60

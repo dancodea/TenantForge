@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 import structlog
 from arq import ArqRedis
@@ -38,6 +38,7 @@ from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
+from app.services.audit_service import record_audit_event
 from app.services.auth_service import sid_denylist_key
 from app.services.plan_limits import enforce_plan_count_limit
 
@@ -312,6 +313,30 @@ async def resolve_membership(
                 principal.api_key_id,
                 datetime.now(UTC),
             )
+
+        forwarded_for = request.headers.get("X-Forwarded-For", "").strip()
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else (request.client.host if request.client else None)
+        )
+        if client_ip:
+            seen_ip_added = await cast(
+                Awaitable[int],
+                redis.sadd(f"apikey:ips:{principal.api_key_id}", client_ip),
+            )
+            if seen_ip_added == 1:
+                await record_audit_event(
+                    db,
+                    org_id=org_id,
+                    actor_type="api_key",
+                    actor_id=principal.api_key_id,
+                    action="api_key.used_new_ip",
+                    resource_type="api_key",
+                    resource_id=principal.api_key_id,
+                    metadata={"ip_address": client_ip},
+                    ip_address=client_ip,
+                )
 
         structlog.contextvars.bind_contextvars(org_id=str(org_id))
         return TenantPrincipal(

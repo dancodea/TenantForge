@@ -31,6 +31,7 @@ from app.schemas.organization import (
     UpdateOrganizationRequest,
     UpdateOrganizationSettingsRequest,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event
 
 
 def _slugify(name: str) -> str:
@@ -157,6 +158,16 @@ class OrganizationService:
             cancel_at_period_end=False,
         )
         await self._subscriptions.create(subscription)
+        await record_audit_event(
+            self._session,
+            org_id=org.id,
+            actor_type="user",
+            actor_id=owner.id,
+            action="organization.created",
+            resource_type="organization",
+            resource_id=org.id,
+            metadata={"name": org.name, "slug": org.slug},
+        )
 
         return self.to_response(org, free_plan, role_name="owner")
 
@@ -193,6 +204,18 @@ class OrganizationService:
 
         await self._session.flush()
         await self._session.refresh(org)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=org.id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="organization.updated",
+            resource_type="organization",
+            resource_id=org.id,
+            metadata={"name": org.name, "slug": org.slug},
+        )
         plan = await self._plans.get_by_id(org.plan_id)
         if plan is None:
             raise InternalError("Organization plan record is missing.")
@@ -213,6 +236,17 @@ class OrganizationService:
 
         org.status = "deleted"
         org.deleted_at = datetime.now(UTC)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=org.id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="organization.deleted",
+            resource_type="organization",
+            resource_id=org.id,
+            metadata={"slug": org.slug},
+        )
         await self._session.flush()
         await invalidate_org_permission_cache(self._redis, org.id)
 
@@ -247,5 +281,16 @@ class OrganizationService:
 
         validated = OrganizationSettingsSchema.model_validate(updated_data)
         org.settings = validated.model_dump()
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=org.id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="organization.settings_updated",
+            resource_type="organization",
+            resource_id=org.id,
+            metadata=org.settings,
+        )
         await self._session.flush()
         return validated

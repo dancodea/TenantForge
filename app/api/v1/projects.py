@@ -90,12 +90,12 @@ async def get_project(
 async def update_project(
     project_id: uuid.UUID,
     payload: UpdateProjectRequest,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Partially update an active project."""
     service = ProjectService(db)
-    return await service.update_project(project_id, payload)
+    return await service.update_project(tenant, project_id, payload)
 
 
 @router.delete(
@@ -105,12 +105,12 @@ async def update_project(
 )
 async def delete_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:delete", allow_api_key=True))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:delete", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> Response:
     """Delete a project and all its tasks."""
     service = ProjectService(db)
-    await service.delete_project(project_id)
+    await service.delete_project(tenant, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -121,12 +121,12 @@ async def delete_project(
 )
 async def archive_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Archive a project so its tasks become read-only."""
     service = ProjectService(db)
-    return await service.archive_project(project_id)
+    return await service.archive_project(tenant, project_id)
 
 
 @router.post(
@@ -136,9 +136,9 @@ async def archive_project(
 )
 async def restore_project(
     project_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
+    tenant: Annotated[TenantPrincipal, Depends(require("projects:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> ProjectResponse:
     """Restore an archived project to active status."""
     service = ProjectService(db)
-    return await service.restore_project(project_id)
+    return await service.restore_project(tenant, project_id)

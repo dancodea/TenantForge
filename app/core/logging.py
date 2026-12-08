@@ -69,8 +69,15 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         request_id = incoming_id[:128] if incoming_id else str(uuid7())
         request.state.request_id = request_id
 
+        forwarded_for = request.headers.get("X-Forwarded-For", "").strip()
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else (request.client.host if request.client else None)
+        )
+
         structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(request_id=request_id)
+        structlog.contextvars.bind_contextvars(request_id=request_id, client_ip=client_ip)
         try:
             response = await call_next(request)
         finally:

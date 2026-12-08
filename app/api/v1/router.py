@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     api_keys,
+    audit_logs,
     auth,
     billing,
     health,
@@ -13,6 +14,7 @@ from app.api.v1 import (
     tasks,
     usage,
     users,
+    webhooks,
 )
 
 api_v1_router = APIRouter(prefix="/api/v1")
@@ -28,3 +30,5 @@ api_v1_router.include_router(projects.router)
 api_v1_router.include_router(tasks.router)
 api_v1_router.include_router(usage.router)
 api_v1_router.include_router(billing.router)
+api_v1_router.include_router(audit_logs.router)
+api_v1_router.include_router(webhooks.router)

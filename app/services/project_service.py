@@ -19,6 +19,7 @@ from app.schemas.project import (
     ProjectTaskCounts,
     UpdateProjectRequest,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 from app.services.plan_limits import enforce_plan_count_limit
 
 ALLOWED_PROJECT_SORTS = frozenset({"-created_at", "created_at", "name", "-name"})
@@ -64,6 +65,27 @@ class ProjectService:
             created_by=tenant.user_id,
         )
         await self._projects.create(project)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="project.created",
+            resource_type="project",
+            resource_id=project.id,
+            metadata={"name": project.name},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="project.created",
+            data={
+                "project_id": str(project.id),
+                "name": project.name,
+                "status": project.status,
+            },
+        )
         if self._redis is not None:
             await record_usage_metric(
                 self._redis,
@@ -123,6 +145,7 @@ class ProjectService:
 
     async def update_project(
         self,
+        tenant: TenantPrincipal,
         project_id: uuid.UUID,
         payload: UpdateProjectRequest,
     ) -> ProjectResponse:
@@ -144,16 +167,61 @@ class ProjectService:
 
         await self._session.flush()
         await self._session.refresh(project)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="project.updated",
+            resource_type="project",
+            resource_id=project.id,
+            metadata={"name": project.name},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="project.updated",
+            data={
+                "project_id": str(project.id),
+                "name": project.name,
+                "status": project.status,
+            },
+        )
         return ProjectResponse.model_validate(project)
 
-    async def delete_project(self, project_id: uuid.UUID) -> None:
+    async def delete_project(self, tenant: TenantPrincipal, project_id: uuid.UUID) -> None:
         """Delete a project and cascade-delete all its tasks."""
         project = await self._projects.get_by_id(project_id)
         if project is None:
             raise NotFoundError("Project not found.")
+        project_name = project.name
         await self._projects.delete(project)
 
-    async def archive_project(self, project_id: uuid.UUID) -> ProjectResponse:
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="project.deleted",
+            resource_type="project",
+            resource_id=project_id,
+            metadata={"name": project_name},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="project.deleted",
+            data={"project_id": str(project_id), "name": project_name},
+        )
+
+    async def archive_project(
+        self,
+        tenant: TenantPrincipal,
+        project_id: uuid.UUID,
+    ) -> ProjectResponse:
         """Archive a project so its tasks become read-only."""
         project = await self._projects.get_by_id(project_id)
         if project is None:
@@ -165,9 +233,34 @@ class ProjectService:
         project.archived_at = datetime.now(UTC)
         await self._session.flush()
         await self._session.refresh(project)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="project.archived",
+            resource_type="project",
+            resource_id=project.id,
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="project.updated",
+            data={
+                "project_id": str(project.id),
+                "name": project.name,
+                "status": project.status,
+            },
+        )
         return ProjectResponse.model_validate(project)
 
-    async def restore_project(self, project_id: uuid.UUID) -> ProjectResponse:
+    async def restore_project(
+        self,
+        tenant: TenantPrincipal,
+        project_id: uuid.UUID,
+    ) -> ProjectResponse:
         """Restore an archived project back to active status."""
         project = await self._projects.get_by_id(project_id)
         if project is None:
@@ -179,4 +272,25 @@ class ProjectService:
         project.archived_at = None
         await self._session.flush()
         await self._session.refresh(project)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="project.restored",
+            resource_type="project",
+            resource_id=project.id,
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="project.updated",
+            data={
+                "project_id": str(project.id),
+                "name": project.name,
+                "status": project.status,
+            },
+        )
         return ProjectResponse.model_validate(project)

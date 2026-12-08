@@ -38,6 +38,7 @@ from app.schemas.invitation import (
     UserInvitationListResponse,
     UserInvitationResponse,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 from app.services.plan_limits import enforce_plan_count_limit
 
 INVITATION_EXPIRE_DAYS = 7
@@ -187,6 +188,27 @@ class InvitationService:
             expires_at=now + timedelta(days=INVITATION_EXPIRE_DAYS),
         )
         await self._invitations.create(inv)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="invitation.created",
+            resource_type="invitation",
+            resource_id=inv.id,
+            metadata={"email": email, "role": role.name},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="invitation.created",
+            data={
+                "invitation_id": str(inv.id),
+                "email": email,
+                "role_name": role.name,
+            },
+        )
         await self._session.commit()
 
         inviter_name = tenant.user.full_name if tenant.user else "A team administrator"
@@ -247,6 +269,17 @@ class InvitationService:
             raise ConflictError("Invitation has already been accepted or revoked.")
         inv.revoked_at = datetime.now(UTC)
         await self._session.flush()
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="invitation.revoked",
+            resource_type="invitation",
+            resource_id=inv.id,
+            metadata={"email": inv.email},
+        )
 
     async def resend_invitation(
         self,
@@ -362,6 +395,27 @@ class InvitationService:
         await self._memberships.create(membership)
         inv.accepted_at = now
         await self._session.flush()
+
+        await record_audit_event(
+            self._session,
+            org_id=org_id,
+            actor_type="user",
+            actor_id=user.id,
+            action="member.joined",
+            resource_type="membership",
+            resource_id=membership.id,
+            metadata={"email": user.email, "role_name": str(row["role_name"])},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=org_id,
+            event_type="member.joined",
+            data={
+                "user_id": str(user.id),
+                "email": user.email,
+                "role_name": str(row["role_name"]),
+            },
+        )
 
         return AcceptInvitationResponse(
             org_id=org_id,

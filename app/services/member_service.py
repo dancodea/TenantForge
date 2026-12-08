@@ -32,6 +32,7 @@ from app.schemas.member import (
     UpdateMemberRoleRequest,
 )
 from app.schemas.organization import OrganizationResponse
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 from app.services.organization_service import OrganizationService
 
 
@@ -157,6 +158,32 @@ class MemberService:
         await self._session.flush()
         await self._redis.delete(rbac_cache_key(tenant.org_id, membership.id))
 
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="member.role_changed",
+            resource_type="membership",
+            resource_id=membership.id,
+            metadata={
+                "user_id": str(user.id),
+                "from_role": current_role.name,
+                "to_role": new_role.name,
+            },
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="member.role_changed",
+            data={
+                "user_id": str(user.id),
+                "from_role": current_role.name,
+                "to_role": new_role.name,
+            },
+        )
+
         return MemberResponse(
             user_id=user.id,
             email=user.email,
@@ -184,6 +211,24 @@ class MemberService:
         await self._memberships.delete(membership)
         await self._redis.delete(rbac_cache_key(tenant.org_id, membership_id))
 
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="member.removed",
+            resource_type="membership",
+            resource_id=membership_id,
+            metadata={"removed_user_id": str(target_user_id)},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="member.removed",
+            data={"user_id": str(target_user_id)},
+        )
+
     async def leave_organization(self, tenant: TenantPrincipal) -> None:
         """Allow a non-owner member to leave the organization."""
         if tenant.user_id == tenant.organization.owner_id:
@@ -194,6 +239,23 @@ class MemberService:
         membership_id = tenant.membership.id
         await self._memberships.delete(tenant.membership)
         await self._redis.delete(rbac_cache_key(tenant.org_id, membership_id))
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="member.left",
+            resource_type="membership",
+            resource_id=membership_id,
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="member.removed",
+            data={"user_id": str(tenant.user_id)},
+        )
 
     async def transfer_ownership(
         self,
@@ -233,6 +295,21 @@ class MemberService:
 
         await self._session.flush()
         await self._session.refresh(tenant.organization)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="organization.ownership_transferred",
+            resource_type="organization",
+            resource_id=tenant.org_id,
+            metadata={
+                "previous_owner_id": str(previous_owner.id),
+                "new_owner_id": str(target_user.id),
+            },
+        )
         await self._session.commit()
         await invalidate_org_permission_cache(self._redis, tenant.org_id)
 

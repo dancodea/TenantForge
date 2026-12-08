@@ -231,3 +231,24 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -v --cov=app --cov-report=term-missing`: 76 passed in 97.70s, 92% total coverage.
 - **Git / GitHub:**
   - Committed Phase 8 to `main`, tagged `v0.8`, and pushed to `origin`.
+
+### 2026-12-08 — Phase 9: Audit Logs, Outbox, and Webhooks (Completed)
+- **Database, Models, Security, SSRF & ADR:**
+  - `app/db/migrations/versions/0010_create_audit_logs.py` (`0010_audit_logs`): Created append-only `audit_logs` table with `SELECT, INSERT` grants for `tf_app`, `ENABLE` + `FORCE ROW LEVEL SECURITY` (`tenant_isolation` allowing platform-level `org_id IS NULL` inserts), and `trg_audit_logs_append_only` (`tf_prevent_audit_log_mutation`) blocking `UPDATE` and unauthorized `DELETE`.
+  - `app/db/migrations/versions/0011_create_outbox_and_webhooks.py` (`0011_outbox_webhooks`): Created `outbox_events` (unprocessed partial index), `webhook_endpoints` (with `(org_id, id)` unique constraint + RLS), and `webhook_deliveries` (composite FK `(org_id, endpoint_id)` + due-retry index + RLS).
+  - Added `AuditLog`, `OutboxEvent`, `WebhookEndpoint`, `WebhookDelivery` models (exported in `app/models/__init__.py`) and `app/integrations/templates/webhook_disabled.{html,txt}.j2` templates.
+  - `app/core/security.py`, `app/core/ssrf.py`, `docs/decisions/0004-outbox-for-webhooks.md`: Added Fernet encryption (`encrypt_secret`/`decrypt_secret`), HMAC-SHA256 signing & 5-minute replay verification (`compute_webhook_signature`/`verify_webhook_signature`), SSRF validation (`validate_webhook_url` blocking loopback/private/link-local IPs & non-HTTPS outside dev/test), and ADR 0004.
+- **Audit Logging, Outbox & Webhooks (Endpoints 78–89):**
+  - `app/services/audit_service.py`, `app/repositories/audit_repository.py`, `app/api/v1/audit_logs.py`: Added `record_audit_event` (with recursive secret redaction), `record_outbox_event`, and endpoints `GET /audit-logs` (#78), `GET /audit-logs/{log_id}` (#79), and streaming CSV `GET /audit-logs/export` (#80).
+  - Wired `record_audit_event` and `record_outbox_event` into `AuthService`, `OrganizationService`, `MemberService`, `RoleService`, `InvitationService`, `ApiKeyService` (+ `deps.py` new-IP detection), `ProjectService`, `TaskService`, `BillingService`, and `WebhookService`.
+  - `app/services/webhook_service.py`, `app/repositories/webhook_repository.py`, `app/api/v1/webhooks.py`: Implemented endpoints #81–89 (`POST /webhooks` with plan limit & SSRF check, `GET`, `GET /{id}` with health summary, `PATCH`, `DELETE`, `POST /test`, `POST /rotate-secret`, `GET /deliveries`, `POST /deliveries/{delivery_id}/redeliver`).
+  - `app/workers/tasks.py` & `app/workers/settings.py`: Added `process_outbox_events` (10s cron), `deliver_webhook_task` (HMAC signing, `follow_redirects=False`, 10s timeout, retry schedule `1m/5m/30m/2h/12h`, auto-disable + owner email at 20 failures), `process_due_webhook_retries`, and nightly `purge_expired_audit_logs` cron.
+- **Receiver Script, Docs & Tests:**
+  - Added `scripts/webhook_receiver.py` and Python/Node signature verification examples in `README.md`.
+  - Added `tests/unit/test_webhooks_and_audit.py`, `tests/integration/test_audit_and_webhooks.py`, and expanded `tests/security/test_tenant_isolation.py` (`audit_logs`, `webhook_endpoints`, `webhook_deliveries` RLS, cross-tenant `404`s, and `UPDATE`/`DELETE` rejection on `audit_logs`).
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0010_audit_logs` and `0011_outbox_webhooks` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (146 files), and `mypy app` (117 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 98 passed in 100.36s, 91% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 9 to `main`, tagged `v0.9`, and pushed to `origin`.

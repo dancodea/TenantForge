@@ -160,12 +160,12 @@ async def update_task(
 )
 async def delete_task(
     task_id: uuid.UUID,
-    _tenant: Annotated[TenantPrincipal, Depends(require("tasks:delete", allow_api_key=True))],
+    tenant: Annotated[TenantPrincipal, Depends(require("tasks:delete", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
 ) -> Response:
     """Delete a task."""
     service = TaskService(db)
-    await service.delete_task(task_id)
+    await service.delete_task(tenant, task_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

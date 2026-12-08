@@ -19,6 +19,7 @@ from app.schemas.task import (
     TaskResponse,
     UpdateTaskRequest,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event, record_outbox_event
 
 ALLOWED_TASK_SORTS = frozenset({"-created_at", "created_at"})
 
@@ -77,6 +78,28 @@ class TaskService:
             created_by=tenant.user_id,
         )
         await self._tasks.create(task)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="task.created",
+            resource_type="task",
+            resource_id=task.id,
+            metadata={"project_id": str(project_id), "title": task.title},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="task.created",
+            data={
+                "task_id": str(task.id),
+                "project_id": str(project_id),
+                "title": task.title,
+                "status": task.status,
+            },
+        )
         if self._redis is not None:
             await record_usage_metric(
                 self._redis,
@@ -200,15 +223,62 @@ class TaskService:
 
         await self._session.flush()
         await self._session.refresh(task)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="task.updated",
+            resource_type="task",
+            resource_id=task.id,
+            metadata={"status": task.status, "priority": task.priority},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="task.updated",
+            data={
+                "task_id": str(task.id),
+                "project_id": str(task.project_id),
+                "title": task.title,
+                "status": task.status,
+            },
+        )
         return TaskResponse.model_validate(task)
 
-    async def delete_task(self, task_id: uuid.UUID) -> None:
+    async def delete_task(self, tenant: TenantPrincipal, task_id: uuid.UUID) -> None:
         """Delete a task inside an active project."""
         task = await self._tasks.get_by_id(task_id)
         if task is None:
             raise NotFoundError("Task not found.")
         await self._ensure_project_writable(task.project_id)
+        project_id = task.project_id
+        title = task.title
         await self._tasks.delete(task)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="task.deleted",
+            resource_type="task",
+            resource_id=task_id,
+            metadata={"project_id": str(project_id), "title": title},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="task.deleted",
+            data={
+                "task_id": str(task_id),
+                "project_id": str(project_id),
+                "title": title,
+            },
+        )
 
     async def assign_task(
         self,
@@ -226,4 +296,26 @@ class TaskService:
         task.assignee_id = payload.assignee_id
         await self._session.flush()
         await self._session.refresh(task)
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="task.assigned",
+            resource_type="task",
+            resource_id=task.id,
+            metadata={"assignee_id": str(payload.assignee_id) if payload.assignee_id else None},
+        )
+        await record_outbox_event(
+            self._session,
+            org_id=tenant.org_id,
+            event_type="task.updated",
+            data={
+                "task_id": str(task.id),
+                "project_id": str(task.project_id),
+                "assignee_id": str(payload.assignee_id) if payload.assignee_id else None,
+            },
+        )
         return TaskResponse.model_validate(task)

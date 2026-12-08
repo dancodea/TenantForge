@@ -23,6 +23,7 @@ from app.schemas.role import (
     RoleResponse,
     UpdateRoleRequest,
 )
+from app.services.audit_service import actor_from_tenant, record_audit_event
 
 
 class RoleService:
@@ -134,6 +135,18 @@ class RoleService:
             raise ConflictError(
                 "A role with this name already exists in this organization."
             ) from exc
+
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="role.created",
+            resource_type="role",
+            resource_id=role.id,
+            metadata={"name": role.name, "permissions": list(role.permissions)},
+        )
         return self._to_response(role, 0)
 
     async def update_role(
@@ -171,6 +184,18 @@ class RoleService:
         await self._session.refresh(role)
         await invalidate_org_permission_cache(self._redis, tenant.org_id)
 
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="role.updated",
+            resource_type="role",
+            resource_id=role.id,
+            metadata={"name": role.name, "permissions": list(role.permissions)},
+        )
+
         count = await self._roles.count_members(tenant.org_id, role.id)
         return self._to_response(role, count)
 
@@ -200,4 +225,16 @@ class RoleService:
                 details={"pending_invitations": pending_invitations},
             )
 
+        role_name = role.name
         await self._roles.delete(role)
+        actor_type, actor_id = actor_from_tenant(tenant)
+        await record_audit_event(
+            self._session,
+            org_id=tenant.org_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="role.deleted",
+            resource_type="role",
+            resource_id=role_id,
+            metadata={"name": role_name},
+        )
