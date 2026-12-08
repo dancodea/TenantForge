@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import uuid7
 from app.db.session import set_tenant_context
+from app.repositories.usage_repository import UsageRepository
 from tests.factories import auth_headers, create_org, create_verified_user, login_as
 
 TENANT_TABLES = (
@@ -18,6 +20,7 @@ TENANT_TABLES = (
     "projects",
     "tasks",
     "api_keys",
+    "usage_daily",
 )
 
 
@@ -102,6 +105,28 @@ async def _setup_two_tenants(
     org_b["task_id"] = task_b["id"]
     org_b["api_key_id"] = key_b["id"]
 
+    # Seed a usage_daily row for both organizations under their RLS contexts
+    today = datetime.now(UTC).date()
+    org_a_id = uuid.UUID(str(org_a["id"]))
+    org_b_id = uuid.UUID(str(org_b["id"]))
+    await set_tenant_context(db_session, org_a_id)
+    await UsageRepository(db_session).upsert_daily_metric(
+        org_id=org_a_id,
+        day=today,
+        metric="api_requests",
+        count=3,
+        api_key_id=None,
+    )
+    await set_tenant_context(db_session, org_b_id)
+    await UsageRepository(db_session).upsert_daily_metric(
+        org_id=org_b_id,
+        day=today,
+        metric="api_requests",
+        count=5,
+        api_key_id=None,
+    )
+    await db_session.execute(text("SELECT set_config('app.current_org', '', true)"))
+
     return tokens_a, tokens_b, org_a, org_b
 
 
@@ -136,6 +161,14 @@ async def test_api_cross_tenant_org_endpoints_return_404_not_403(
         ("GET", f"/api/v1/organizations/{org_b_id}/tasks/{org_b['task_id']}", None),
         ("GET", f"/api/v1/organizations/{org_b_id}/api-keys", None),
         ("GET", f"/api/v1/organizations/{org_b_id}/api-keys/{org_b['api_key_id']}", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/usage", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/usage/daily", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/usage/by-api-key", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/limits", None),
+        ("GET", f"/api/v1/organizations/{org_b_id}/subscription", None),
+        ("PUT", f"/api/v1/organizations/{org_b_id}/subscription", {"plan_code": "pro"}),
+        ("POST", f"/api/v1/organizations/{org_b_id}/subscription/cancel", None),
+        ("POST", f"/api/v1/organizations/{org_b_id}/subscription/resume", None),
         # Also verify org A's own path cannot access org B's project/task IDs
         ("GET", f"/api/v1/organizations/{org_a['id']}/projects/{org_b['project_id']}", None),
         ("GET", f"/api/v1/organizations/{org_a['id']}/tasks/{org_b['task_id']}", None),

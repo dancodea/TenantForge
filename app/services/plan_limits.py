@@ -1,4 +1,5 @@
 from app.core.errors import PlanLimitError
+from app.core.metrics import PLAN_LIMIT_REJECTIONS
 from app.models.plan import Plan
 
 NEXT_PLAN_MAP: dict[str, str | None] = {
@@ -21,6 +22,7 @@ def enforce_plan_count_limit(
         return
     max_allowed = int(raw_limit)
     if current_count >= max_allowed:
+        PLAN_LIMIT_REJECTIONS.labels(limit=limit_key).inc()
         details: dict[str, object] = {
             "limit": limit_key,
             "current": current_count,

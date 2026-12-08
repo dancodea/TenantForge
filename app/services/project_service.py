@@ -1,10 +1,12 @@
 import uuid
 from datetime import UTC, datetime
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import TenantPrincipal
 from app.core.errors import ConflictError, InternalError, NotFoundError, ValidationError
+from app.core.usage_metering import record_usage_metric
 from app.models.project import Project
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.project_repository import ProjectRepository
@@ -25,8 +27,9 @@ ALLOWED_PROJECT_SORTS = frozenset({"-created_at", "created_at", "name", "-name"}
 class ProjectService:
     """Business logic for organization projects."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, redis: Redis | None = None) -> None:
         self._session = session
+        self._redis = redis
         self._projects = ProjectRepository(session)
         self._tasks = TaskRepository(session)
         self._plans = PlanRepository(session)
@@ -61,6 +64,13 @@ class ProjectService:
             created_by=tenant.user_id,
         )
         await self._projects.create(project)
+        if self._redis is not None:
+            await record_usage_metric(
+                self._redis,
+                org_id=tenant.org_id,
+                metric="projects_created",
+                api_key_id=tenant.api_key_id,
+            )
         return ProjectResponse.model_validate(project)
 
     async def list_projects(

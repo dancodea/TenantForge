@@ -12,6 +12,7 @@ from app.api.deps import (
     get_redis,
 )
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import enforce_auth_rate_limit
 from app.db.session import get_db
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -37,10 +38,19 @@ def _client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+async def rate_limit_auth(
+    request: Request,
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> None:
+    """Enforce strict fail-closed IP rate limiting on public authentication routes."""
+    await enforce_auth_rate_limit(request, redis)
+
+
 @router.post(
     "/register",
     response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Register a new user account",
 )
 async def register(
@@ -58,6 +68,7 @@ async def register(
 @router.post(
     "/login",
     response_model=TokenPairResponse,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Log in with email and password",
 )
 async def login(
@@ -79,6 +90,7 @@ async def login(
 @router.post(
     "/refresh",
     response_model=TokenPairResponse,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Rotate a refresh token",
 )
 async def refresh_token(
@@ -134,6 +146,7 @@ async def logout_all(
 @router.post(
     "/verify-email",
     response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Verify email address",
 )
 async def verify_email(
@@ -152,6 +165,7 @@ async def verify_email(
     "/resend-verification",
     response_model=MessageResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Resend email verification",
 )
 async def resend_verification(
@@ -170,6 +184,7 @@ async def resend_verification(
     "/forgot-password",
     response_model=MessageResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Request password reset email",
 )
 async def forgot_password(
@@ -187,6 +202,7 @@ async def forgot_password(
 @router.post(
     "/reset-password",
     response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth)],
     summary="Reset password with token",
 )
 async def reset_password(

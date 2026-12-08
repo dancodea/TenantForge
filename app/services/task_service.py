@@ -1,10 +1,12 @@
 import uuid
 from datetime import datetime
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import TenantPrincipal
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError, ValidationError
+from app.core.usage_metering import record_usage_metric
 from app.models.project import Project
 from app.models.task import Task
 from app.repositories.membership_repository import MembershipRepository
@@ -24,8 +26,9 @@ ALLOWED_TASK_SORTS = frozenset({"-created_at", "created_at"})
 class TaskService:
     """Business logic for project tasks."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, redis: Redis | None = None) -> None:
         self._session = session
+        self._redis = redis
         self._projects = ProjectRepository(session)
         self._tasks = TaskRepository(session)
         self._memberships = MembershipRepository(session)
@@ -74,6 +77,13 @@ class TaskService:
             created_by=tenant.user_id,
         )
         await self._tasks.create(task)
+        if self._redis is not None:
+            await record_usage_metric(
+                self._redis,
+                org_id=tenant.org_id,
+                metric="tasks_created",
+                api_key_id=tenant.api_key_id,
+            )
         return TaskResponse.model_validate(task)
 
     async def list_project_tasks(

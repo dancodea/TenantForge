@@ -209,3 +209,25 @@ This file tracks all build phases, endpoint additions, fixes, and updates agains
   - `uv run pytest -v --cov=app --cov-report=term-missing`: 63 passed in 87.27s, 92% total coverage.
 - **Git / GitHub:**
   - Committed Phase 7 to `main`, tagged `v0.7`, and pushed to `origin`.
+
+### 2026-12-08 — Phase 8: Rate Limits, Usage, and Billing (Completed)
+- **Database, Models, Metrics & ADR:**
+  - `app/db/migrations/versions/0009_create_usage_daily.py` (`0009_usage_daily`): Created `usage_daily` table with `UNIQUE NULLS NOT DISTINCT (org_id, day, metric, api_key_id)` (`uq_usage_daily_bucket`), `ENABLE` + `FORCE ROW LEVEL SECURITY` (`tenant_isolation`), and `tf_migrator`/`tf_app`/`tf_admin` grants.
+  - Added `app/models/usage_daily.py` (exported in `app/models/__init__.py`) and `app/integrations/templates/plan_changed.{html,txt}.j2` templates.
+  - Added `docs/decisions/0003-redis-rate-limiting.md` and Prometheus counters (`RATE_LIMIT_REJECTIONS`, `RATE_LIMIT_REDIS_ERRORS`, `PLAN_LIMIT_REJECTIONS`, `LOGIN_FAILURES`) in `app/core/metrics.py` (wired into `rate_limit.py`, `plan_limits.py`, `auth_service.py`).
+- **Three-Layer Rate Limiting & Usage Metering:**
+  - `app/core/rate_limit.py` & `app/api/v1/auth.py`: Implemented atomic Redis Lua token bucket (`check_token_bucket`), fail-closed `10 rpm` per-IP protection (`enforce_auth_rate_limit`) on public auth routes (`/register`, `/login`, `/refresh`, `/verify-email`, `/resend-verification`, `/forgot-password`, `/reset-password`).
+  - `app/api/deps.py` & `app/main.py`: Resolved `TenantPrincipal.plan`, enforced fail-open per-key (`plan_rpm // 2`) and per-org (`plan_rpm`) rate limits returning `X-RateLimit-*` + `Retry-After` headers, enforced monthly request quota (`402 plan_limit_reached`, exempting `usage:read`/`billing:read`/`billing:manage`), and added `RateLimitAndUsageMiddleware` recording `api_requests` and `api_errors` (`>= 400`).
+  - `app/core/usage_metering.py`, `app/services/project_service.py`, `app/services/task_service.py`: Recorded `projects_created` and `tasks_created` counters; updated `/projects` and `/tasks` creation routes to inject Redis.
+- **Usage, Limits, Billing & Worker Crons (Endpoints 70–77):**
+  - Added `app/schemas/usage.py`, `app/repositories/usage_repository.py`, `app/services/usage_service.py`, and `app/api/v1/usage.py` (`GET /usage`, `GET /usage/daily`, `GET /usage/by-api-key`, `GET /limits` with `allow_api_key=True`, combining persisted DB rows with unflushed Redis buckets).
+  - Added `app/schemas/billing.py`, `app/services/billing_service.py`, and `app/api/v1/billing.py` (`GET /subscription`, `PUT /subscription` with `409` `violations` downgrade check and `plan_changed` email, `POST /subscription/cancel`, `POST /subscription/resume`). Mounted both routers in `app/api/v1/router.py`.
+  - `app/workers/tasks.py` & `app/workers/settings.py`: Added 1-minute `rollup_usage_counters` cron (`flush_usage_to_db` using `pop_dirty_usage_buckets` + `UPSERT` under RLS) and daily `00:05` `process_subscription_periods` cron (`roll_expired_subscriptions` using `admin_session_factory`).
+- **Tests:**
+  - Added `tests/unit/test_rate_limit_and_metering.py`, `tests/integration/test_usage_and_billing.py`, and expanded `tests/security/test_tenant_isolation.py` with `usage_daily` RLS and cross-tenant `404` checks for `/usage*`, `/limits`, and `/subscription*`.
+- **Checkpoint verification:**
+  - `make migrate`: Applied `0009_usage_daily` cleanly.
+  - `make lint`: `ruff check .`, `ruff format --check .` (126 files), and `mypy app` (101 source files) passed with 0 issues.
+  - `uv run pytest -v --cov=app --cov-report=term-missing`: 76 passed in 97.70s, 92% total coverage.
+- **Git / GitHub:**
+  - Committed Phase 8 to `main`, tagged `v0.8`, and pushed to `origin`.

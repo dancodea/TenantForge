@@ -13,23 +13,33 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.errors import AuthenticationError, NotFoundError, PermissionDeniedError
+from app.core.errors import (
+    AuthenticationError,
+    InternalError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+from app.core.rate_limit import RateLimitResult, check_token_bucket
 from app.core.security import (
     constant_time_equals,
     decode_access_token,
     hash_token,
     parse_api_key_prefix,
 )
+from app.core.usage_metering import get_monthly_request_count
 from app.db.session import get_db, get_tenant_db
 from app.models.membership import Membership
 from app.models.organization import Organization
+from app.models.plan import Plan
 from app.models.user import User
 from app.repositories.api_key_repository import ApiKeyRepository
 from app.repositories.membership_repository import MembershipRepository
 from app.repositories.organization_repository import OrganizationRepository
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
 from app.services.auth_service import sid_denylist_key
+from app.services.plan_limits import enforce_plan_count_limit
 
 bearer_scheme = HTTPBearer(auto_error=False)
 api_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -85,10 +95,55 @@ class TenantPrincipal:
     user: User | None
     org_id: uuid.UUID
     organization: Organization
+    plan: Plan
     membership: Membership | None
     role_name: str
     permissions: frozenset[str]
     api_key_id: uuid.UUID | None = None
+
+
+_QUOTA_EXEMPT_PERMISSIONS = frozenset({"billing:read", "billing:manage", "usage:read"})
+
+
+async def _enforce_tenant_rate_limits(
+    *,
+    request: Request,
+    redis: Redis,
+    org_id: uuid.UUID,
+    plan: Plan,
+    api_key_id: uuid.UUID | None,
+) -> None:
+    """Enforce per-key and per-org Redis token bucket rate limits and attach headers."""
+    plan_rpm = max(1, int(plan.limits.get("requests_per_minute", 60)))
+    results: list[RateLimitResult] = []
+
+    if api_key_id is not None:
+        key_limit = max(1, plan_rpm // 2)
+        key_res = await check_token_bucket(
+            redis,
+            key=f"rl:key:{api_key_id}",
+            limit=key_limit,
+            window_seconds=60,
+            layer="api_key",
+            fail_closed=False,
+        )
+        if key_res is not None:
+            results.append(key_res)
+
+    org_res = await check_token_bucket(
+        redis,
+        key=f"rl:org:{org_id}",
+        limit=plan_rpm,
+        window_seconds=60,
+        layer="org",
+        fail_closed=False,
+    )
+    if org_res is not None:
+        results.append(org_res)
+
+    if results:
+        tightest = min(results, key=lambda r: r.remaining)
+        request.state.rate_limit_headers = tightest.to_headers()
 
 
 def get_redis(request: Request) -> Redis:
@@ -217,6 +272,7 @@ async def require_verified_user(
 
 
 async def resolve_membership(
+    request: Request,
     org_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
@@ -238,6 +294,18 @@ async def resolve_membership(
                 code="organization_suspended",
             )
 
+        plan = await PlanRepository(db).get_by_id(org.plan_id)
+        if plan is None:
+            raise InternalError("Organization plan record is missing.")
+
+        await _enforce_tenant_rate_limits(
+            request=request,
+            redis=redis,
+            org_id=org_id,
+            plan=plan,
+            api_key_id=principal.api_key_id,
+        )
+
         throttle_key = f"apikey:last_used:{principal.api_key_id}"
         if await redis.set(throttle_key, "1", ex=API_KEY_LAST_USED_THROTTLE_SECONDS, nx=True):
             await ApiKeyRepository(db).touch_last_used(
@@ -254,6 +322,7 @@ async def resolve_membership(
             user=None,
             org_id=org_id,
             organization=org,
+            plan=plan,
             membership=None,
             role_name="api_key",
             permissions=principal.scopes,
@@ -277,6 +346,18 @@ async def resolve_membership(
             "This organization has been suspended.",
             code="organization_suspended",
         )
+
+    plan = await PlanRepository(db).get_by_id(org.plan_id)
+    if plan is None:
+        raise InternalError("Organization plan record is missing.")
+
+    await _enforce_tenant_rate_limits(
+        request=request,
+        redis=redis,
+        org_id=org_id,
+        plan=plan,
+        api_key_id=None,
+    )
 
     cache_key = rbac_cache_key(org_id, membership.id)
     cached_raw = await redis.get(cache_key)
@@ -305,6 +386,7 @@ async def resolve_membership(
         user=principal.user,
         org_id=org_id,
         organization=org,
+        plan=plan,
         membership=membership,
         role_name=role_name,
         permissions=permissions,
@@ -316,10 +398,12 @@ def require(
     *,
     allow_api_key: bool = False,
 ) -> Callable[..., Awaitable[TenantPrincipal]]:
-    """Dependency factory enforcing organization permission and API-key opt-in."""
+    """Dependency factory enforcing organization permission, API-key opt-in, and monthly quota."""
 
     async def _require_permission(
+        request: Request,
         tenant: Annotated[TenantPrincipal, Depends(resolve_membership)],
+        redis: Annotated[Redis, Depends(get_redis)],
     ) -> TenantPrincipal:
         if tenant.kind == "api_key" and not allow_api_key:
             raise PermissionDeniedError(
@@ -332,6 +416,17 @@ def require(
                 code="permission_denied",
                 details={"required": permission},
             )
+        if permission not in _QUOTA_EXEMPT_PERMISSIONS:
+            monthly_requests = await get_monthly_request_count(redis, tenant.org_id)
+            enforce_plan_count_limit(
+                tenant.plan,
+                limit_key="requests_per_month",
+                current_count=monthly_requests,
+                resource_label="requests per month",
+            )
+        request.state.meter_usage = True
+        request.state.usage_org_id = tenant.org_id
+        request.state.usage_api_key_id = tenant.api_key_id
         return tenant
 
     return _require_permission

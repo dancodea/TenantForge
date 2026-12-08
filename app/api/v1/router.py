@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     api_keys,
     auth,
+    billing,
     health,
     invitations,
     members,
@@ -10,6 +11,7 @@ from app.api.v1 import (
     projects,
     roles,
     tasks,
+    usage,
     users,
 )
 
@@ -24,3 +26,5 @@ api_v1_router.include_router(roles.router)
 api_v1_router.include_router(api_keys.router)
 api_v1_router.include_router(projects.router)
 api_v1_router.include_router(tasks.router)
+api_v1_router.include_router(usage.router)
+api_v1_router.include_router(billing.router)

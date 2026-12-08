@@ -9,6 +9,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.role import Role
 from app.models.subscription import Subscription
 from app.models.task import Task
+from app.models.usage_daily import UsageDaily
 from app.models.user import User
 
 __all__ = [
@@ -23,5 +24,6 @@ __all__ = [
     "Role",
     "Subscription",
     "Task",
+    "UsageDaily",
     "User",
 ]

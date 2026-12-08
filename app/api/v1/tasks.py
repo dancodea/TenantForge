@@ -3,9 +3,10 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import TenantPrincipal, require
+from app.api.deps import TenantPrincipal, get_redis, require
 from app.db.session import get_tenant_db
 from app.repositories.pagination import reject_unknown_query_params
 from app.schemas.task import (
@@ -38,9 +39,10 @@ async def create_task(
     payload: CreateTaskRequest,
     tenant: Annotated[TenantPrincipal, Depends(require("tasks:write", allow_api_key=True))],
     db: Annotated[AsyncSession, Depends(get_tenant_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
 ) -> TaskResponse:
     """Create a task inside an active project."""
-    service = TaskService(db)
+    service = TaskService(db, redis)
     return await service.create_task(tenant, project_id, payload)
 
 

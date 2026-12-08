@@ -15,6 +15,7 @@ from app.core.errors import (
     ValidationError,
 )
 from app.core.logging import get_logger
+from app.core.metrics import LOGIN_FAILURES
 from app.core.security import (
     DUMMY_PASSWORD_HASH,
     create_access_token,
@@ -397,6 +398,7 @@ class AuthService:
         password_valid = verify_password(payload.password, candidate_hash)
 
         if user is None or not password_valid or user.status != "active":
+            LOGIN_FAILURES.inc()
             await self._record_login_failure(email, ip_address)
             raise AuthenticationError(
                 "Invalid email or password.",
